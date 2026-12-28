@@ -1,0 +1,1401 @@
+import * as Core from './core.ts';
+import * as Jalali from './jalali.ts';
+
+const STORE_KEY = 'texamobile-web-v1';
+const ROWS_KEY = 'texamobile-web-rows-v1';
+const PKG_KEY = 'texamobile-web-pkg-v1';
+
+interface Store {
+  projects: Core.Project[];
+  activeId: string | null;
+}
+
+interface PkgMeta {
+  packageId: string;
+  baseYear: number;
+  branch: string;
+  dataVersion: string;
+  publishedAt: string;
+  source: { name: string; url: string; license: string; trust: string };
+  attribution: string;
+  chapters: { code: string; title: string }[];
+  booklets: { code: string; title: string }[];
+  checksum: string;
+}
+
+let store: Store = { projects: [], activeId: null };
+let items: Core.ItemRow[] = [];
+let pkg: PkgMeta | null = null;
+
+let view = 'home';
+let flash: { kind: 'ok' | 'err'; text: string } | null = null;
+let searchQuery = '';
+let searchAddTarget = '';
+let rowQuery = '';
+let rowChapter = '';
+let rowLimit = 60;
+let reportKind = 'full';
+let reportPreview = '';
+
+const VIEWS = [
+  ['home', 'خانه و پروژه‌ها'],
+  ['rows', 'ریز متره'],
+  ['summary', 'خلاصه و برگه مالی'],
+  ['statement', 'صورت‌وضعیت'],
+  ['reports', 'گزارش‌ها'],
+  ['project', 'پیمان و ضرایب'],
+  ['data', 'داده پایه'],
+  ['guide', 'راهنما'],
+] as const;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function esc(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function groupDigits(text: string): string {
+  const neg = text.startsWith('-');
+  const body = neg ? text.slice(1) : text;
+  const [whole, frac] = body.split('.');
+  const grouped = (whole || '0').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return (neg ? '−' : '') + grouped + (frac ? '.' + frac : '');
+}
+
+/** Format scaled money value with thousands separators. */
+function money(value: bigint): string {
+  return groupDigits(Core.decText(value));
+}
+
+/** Format decimal text (quantity, factor) as-is with grouping of the integer part. */
+function numText(text: string): string {
+  if (text === '' || text === undefined || text === null) return '۰';
+  return groupDigits(String(text));
+}
+
+function factorText(value: bigint): string {
+  return groupDigits(Core.decText(value));
+}
+
+function jalaliToday(): string {
+  return Jalali.today();
+}
+
+function chapterTitle(code: string): string {
+  const found = pkg?.chapters.find((c) => c.code === code);
+  if (found) return found.title;
+  if (code === '41') return 'پیوست ۱ — مصالح پای کار';
+  if (code === '42') return 'تجهیز و برچیدن کارگاه';
+  if (code === '99') return 'تجهیز و برچیدن کارگاه';
+  return 'فصل ' + code;
+}
+
+function activeProject(): Core.Project | null {
+  return store.projects.find((p) => p.id === store.activeId) ?? null;
+}
+
+function statementCopy(project: Core.Project): Core.Project {
+  return { ...project, section: 'statement' };
+}
+
+function sectionLabel(section: Core.Project['section']): string {
+  if (section === 'estimate') return 'برآورد';
+  if (section === 'proposal') return 'پیشنهاد قیمت';
+  return 'صورت‌وضعیت';
+}
+
+function rowTitleShort(title: string, max = 110): string {
+  return title.length > max ? title.slice(0, max) + '…' : title;
+}
+
+function saveStore(): void {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(store));
+  } catch {
+    flash = { kind: 'err', text: 'ذخیره در حافظه مرورگر انجام نشد (حافظه پر است؟).' };
+  }
+}
+
+function touch(project: Core.Project): void {
+  project.updatedAt = new Date().toISOString();
+  saveStore();
+}
+
+function setFlash(kind: 'ok' | 'err', text: string): void {
+  flash = { kind, text };
+}
+
+// ---------------------------------------------------------------------------
+// Data loading
+// ---------------------------------------------------------------------------
+
+function rowsToItems(rows: unknown[]): Core.ItemRow[] {
+  return rows.map((raw) => {
+    const r = raw as [string, string, string, string, string, string, string, number, number];
+    return {
+      code: String(r[0]),
+      title: String(r[1]),
+      unit: String(r[2]),
+      chapter: String(r[3]),
+      group: String(r[4]),
+      rowKind: (r[5] as Core.RowKind) || 'base',
+      pricing: (r[6] as Core.Pricing) || 'unit',
+      unitPrice: String(r[7] ?? 0),
+      appendix: Number(r[8]) === 1,
+    };
+  });
+}
+
+async function loadData(): Promise<void> {
+  try {
+    const cached = localStorage.getItem(ROWS_KEY);
+    if (cached) items = rowsToItems(JSON.parse(cached));
+  } catch {
+    items = [];
+  }
+  if (items.length === 0) {
+    try {
+      const res = await fetch('./data/rows-1404.abnieh.json');
+      if (res.ok) {
+        const raw = await res.json();
+        localStorage.setItem(ROWS_KEY, JSON.stringify(raw));
+        items = rowsToItems(raw);
+      }
+    } catch {
+      /* offline first load: no data */
+    }
+  }
+  try {
+    const cachedPkg = localStorage.getItem(PKG_KEY);
+    if (cachedPkg) pkg = JSON.parse(cachedPkg) as PkgMeta;
+  } catch {
+    pkg = null;
+  }
+  if (!pkg) {
+    try {
+      const [pkgRes, catRes] = await Promise.all([
+        fetch('./data/1404.abnieh.json'),
+        fetch('./data/catalog.json'),
+      ]);
+      if (pkgRes.ok) {
+        const rawPkg = await pkgRes.json();
+        let checksum = '';
+        if (catRes.ok) {
+          const cat = await catRes.json();
+          checksum = cat?.packages?.[0]?.checksum ?? '';
+        }
+        const records: any[] = rawPkg.records ?? [];
+        pkg = {
+          packageId: rawPkg.packageId ?? '1404.abnieh',
+          baseYear: rawPkg.baseYear ?? 1404,
+          branch: rawPkg.branch ?? 'abnieh',
+          dataVersion: rawPkg.dataVersion ?? '',
+          publishedAt: rawPkg.publishedAt ?? '',
+          source: rawPkg.source ?? { name: '', url: '', license: '', trust: '' },
+          attribution: rawPkg.attribution ?? '',
+          chapters: records.filter((r) => r.kind === 'chapter').map((r) => ({ code: String(r.attributes?.code ?? ''), title: String(r.attributes?.title ?? '') })),
+          booklets: records.filter((r) => r.kind === 'booklet').map((r) => ({ code: String(r.attributes?.code ?? ''), title: String(r.attributes?.title ?? '') })),
+          checksum,
+        };
+        try {
+          localStorage.setItem(PKG_KEY, JSON.stringify(pkg));
+        } catch {
+          /* ignore quota */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function loadStore(): void {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.projects)) {
+        store = { projects: parsed.projects, activeId: parsed.activeId ?? null };
+        store.projects.forEach((p) => {
+          p.coefficients = { ...Core.defaultCoefficients(), ...(p.coefficients ?? {}) };
+          p.adjustment = { ...Core.defaultAdjustment(), ...(p.adjustment ?? {}) };
+          p.contract = { ...Core.defaultContract(), ...(p.contract ?? {}) };
+          p.manualChapterAmounts = p.manualChapterAmounts ?? {};
+          p.appendixChapterOverrides = p.appendixChapterOverrides ?? {};
+        });
+      }
+    }
+  } catch {
+    store = { projects: [], activeId: null };
+  }
+  if (store.activeId && !store.projects.some((p) => p.id === store.activeId)) store.activeId = null;
+}
+
+// ---------------------------------------------------------------------------
+// View: Home
+// ---------------------------------------------------------------------------
+
+function projectCard(project: Core.Project): string {
+  const totals = Core.bookletsTotals(project);
+  const active = project.id === store.activeId;
+  return `
+    <div class="card" style="${active ? 'border-color:#0f766e;box-shadow:0 0 0 2px #cdeae6' : ''}">
+      <div style="display:flex;gap:8px;align-items:start">
+        <div style="flex:1;min-width:0">
+          <h3>${esc(project.name)} ${active ? '<span class="badge">فعال</span>' : ''}</h3>
+          <small>${esc(sectionLabel(project.section))} · ${project.rows.length} ردیف · جمع کل: <span class="num">${money(totals.grandTotal)}</span> ریال</small>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button class="primary small" data-action="open-project" data-id="${esc(project.id)}">${active ? 'ادامه کار' : 'انتخاب و باز کردن'}</button>
+        <button class="small" data-action="view" data-view="summary" data-open="${esc(project.id)}">خلاصه</button>
+        <button class="danger small" data-action="delete-project" data-id="${esc(project.id)}">حذف</button>
+      </div>
+    </div>`;
+}
+
+function homeView(): string {
+  const hasSample = store.projects.some((p) => p.sampleQuantities);
+  return `
+    <div class="card hero">
+      <h1>تکسا موبایل — نسخه وب آزمایشی</h1>
+      <p>متره، برآورد و صورت‌وضعیت با بسته ۱۴۰۴ ابنیه (${items.length || 1565} ردیف). بدون نصب، بدون Apple ID، بدون VPN. مناسب تست سریع در Safari.</p>
+      <div class="row">
+        <button class="hero-btn" data-action="load-sample">${hasSample ? 'ساخت دوباره پروژه نمونه ۱۴۰۴' : 'بارگذاری پروژه نمونه ۱۴۰۴'}</button>
+        <button class="hero-btn" data-action="view" data-view="guide">راهنمای تست</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>پروژه جدید</h2>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="new-project-name" placeholder="نام پروژه (مثلاً پروژه ساختمان الف)" style="flex:1 1 200px" />
+        <button class="primary" data-action="create-project">ساخت پروژه</button>
+      </div>
+      <small>پروژه‌ها در حافظه مرورگر (localStorage) ذخیره می‌شوند و با بستن Safari پاک نمی‌شوند.</small>
+    </div>
+
+    <div class="card">
+      <h2>پروژه‌ها <span class="spacer"></span> <small>${store.projects.length} پروژه</small></h2>
+      ${store.projects.length === 0 ? '<p class="muted">هنوز پروژه‌ای نساخته‌ای. دکمه «بارگذاری پروژه نمونه ۱۴۰۴» را بزن.</p>' : store.projects.map(projectCard).join('')}
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Project (contract & coefficients)
+// ---------------------------------------------------------------------------
+
+function field(label: string, input: string): string {
+  return `<div class="field"><label>${label}</label>${input}</div>`;
+}
+
+function projectView(project: Core.Project): string {
+  const c = project.coefficients;
+  const ct = project.contract;
+  const chaptersInUse = Array.from(new Set(project.rows.map((r) => r.chapter))).sort();
+  const chapterFactorRows = chaptersInUse
+    .map((code) => {
+      const value = c.chapterFactors[code] ?? '';
+      return `<tr>
+        <td>${esc(code)} — ${esc(rowTitleShort(chapterTitle(code), 40))}</td>
+        <td class="num"><input class="num" data-project-field="coefficients.chapterFactors.${esc(code)}" value="${esc(value)}" placeholder="خالی = پیش‌فرض" inputmode="decimal" style="width:110px" /></td>
+      </tr>`;
+    })
+    .join('');
+  const typeRow = (key: 'star' | 'factorial', label: string) => `
+    <tr><td>${label}</td><td class="num"><input class="num" data-project-field="coefficients.itemTypeFactors.${key}" value="${esc(c.itemTypeFactors[key] ?? '')}" placeholder="خالی = ۱" inputmode="decimal" style="width:110px" /></td></tr>`;
+
+  return `
+    <div class="card">
+      <h2>فرم پیمان</h2>
+      <div class="grid">
+        ${field('عنوان پیمان', `<input data-project-field="contract.title" value="${esc(ct.title)}" placeholder="عنوان پروژه/پیمان" />`)}
+        ${field('شماره پیمان', `<input data-project-field="contract.contractNumber" value="${esc(ct.contractNumber)}" />`)}
+        ${field('کارفرما', `<input data-project-field="contract.employer" value="${esc(ct.employer)}" />`)}
+        ${field('مشاور', `<input data-project-field="contract.consultant" value="${esc(ct.consultant)}" />`)}
+        ${field('پیمانکار', `<input data-project-field="contract.contractor" value="${esc(ct.contractor)}" />`)}
+        ${field('مبلغ پیمان (ریال)', `<input class="num" inputmode="decimal" data-project-field="contract.amount" value="${esc(ct.amount)}" />`)}
+        ${field('مدت پیمان (روز)', `<input class="num" inputmode="numeric" data-project-field="contract.durationDays" value="${esc(ct.durationDays)}" />`)}
+        ${field('تاریخ شروع (yyyy/MM/dd)', `<input class="num" inputmode="numeric" data-project-field="contract.startDate" value="${esc(ct.startDate)}" placeholder="1404/01/01" />`)}
+        ${field('تاریخ خاتمه (yyyy/MM/dd)', `<input class="num" inputmode="numeric" data-project-field="contract.endDate" value="${esc(ct.endDate)}" placeholder="1404/12/29" />`)}
+        ${field('شرح کوتاه پروژه', `<input data-project-field="details" value="${esc(project.details)}" placeholder="اختیاری" />`)}
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--ink);font-size:13px">
+        <input type="checkbox" data-project-field="contract.subjectToAdjustment" ${ct.subjectToAdjustment ? 'checked' : ''} />
+        مشمول تعدیل
+      </label>
+      <small>تاریخ خاتمه برای قاعده «میانگین پس از خاتمه مجاز» در تعدیل استفاده می‌شود (ADR-0016).</small>
+    </div>
+
+    <div class="card">
+      <h2>ضرایب (CoefficientSet)</h2>
+      <div class="grid cols-3">
+        ${field('ضریب فهرست', `<input class="num" inputmode="decimal" data-project-field="coefficients.listFactor" value="${esc(c.listFactor)}" />`)}
+        ${field('ضریب منطقه (BR-02)', `<input class="num" inputmode="decimal" data-project-field="coefficients.regionFactor" value="${esc(c.regionFactor)}" />`)}
+        ${field('ضریب پای کار (BR-03)', `<input class="num" inputmode="decimal" data-project-field="coefficients.payaKarFactor" value="${esc(c.payaKarFactor)}" />`)}
+        ${field('ارقام اعشار گرد کردن (۰ تا ۱۲)', `<input class="num" inputmode="numeric" data-project-field="coefficients.roundingStep" value="${esc(c.roundingStep)}" />`)}
+        ${field('ضریب بالاسری (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.overhead" value="${esc(c.overhead)}" />`)}
+        ${field('ضریب منطقی (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.logical" value="${esc(c.logical)}" />`)}
+      </div>
+      <p class="muted" style="margin-top:8px;font-size:12px">حاصل‌ضرایب هر فصل = (ضریب فصل یا ضریب فهرست) × ضریب منطقه، گردشده تا ارقام اعشار بالا. پای کار فقط در صورت‌وضعیت اعمال می‌شود (ADR-0017).</p>
+      <h3 style="margin-top:12px">ضریب هر فصل</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>فصل</th><th class="num">ضریب</th></tr></thead>
+          <tbody>${chapterFactorRows || '<tr><td colspan="2" class="muted">ردیفی در پروژه نیست.</td></tr>'}</tbody>
+        </table>
+      </div>
+      <small>خالی گذاشتن = ضریب فهرست. ضریب «ستاره‌دار» و «فاکتوری» پس از اعمال ضرایب و بدون ضریب به جمع فصل اضافه می‌شوند (مثل Core).</small>
+      <div class="table-wrap" style="margin-top:8px">
+        <table>
+          <thead><tr><th>نوع آیتم</th><th class="num">ضریب</th></tr></thead>
+          <tbody>
+            <tr><td>ضریب ستاره‌دار (در هسته: بدون ضریب)</td><td class="num"><input class="num" inputmode="decimal" data-project-field="coefficients.itemTypeFactors.star" value="${esc(c.itemTypeFactors.star ?? '')}" placeholder="خالی = ۱" style="width:110px" /></td></tr>
+            <tr><td>ضریب فاکتوری (در هسته: بدون ضریب)</td><td class="num"><input class="num" inputmode="decimal" data-project-field="coefficients.itemTypeFactors.factorial" value="${esc(c.itemTypeFactors.factorial ?? '')}" placeholder="خالی = ۱" style="width:110px" /></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Rows (ریز متره)
+// ---------------------------------------------------------------------------
+
+function filteredItems(): Core.ItemRow[] {
+  const q = Jalali.normalizeDigits(searchQuery).trim().toLowerCase();
+  const digits = q.replace(/[^0-9]/g, '');
+  if (!q) return [];
+  const results: Core.ItemRow[] = [];
+  for (const item of items) {
+    if (digits && item.code.includes(digits)) {
+      results.push(item);
+    } else if (item.title.toLowerCase().includes(q)) {
+      results.push(item);
+    } else if (item.code.includes(q)) {
+      results.push(item);
+    }
+    if (results.length >= 40) break;
+  }
+  return results;
+}
+
+function searchResultsHtml(): string {
+  const results = filteredItems();
+  if (!Jalali.normalizeDigits(searchQuery).trim()) {
+    return `<p class="muted" style="font-size:12px">کد یا بخشی از شرح را بنویس (مثلاً 080101 یا بتن). از ${items.length} ردیف بسته ۱۴۰۴ ابنیه جستجو می‌شود.</p>`;
+  }
+  if (results.length === 0) return '<p class="muted">ردیفی پیدا نشد.</p>';
+  const project = activeProject();
+  const existing = new Set(project?.rows.map((r) => r.code + '|' + r.rowKind) ?? []);
+  return results
+    .map((item) => {
+      const added = existing.has(item.code + '|' + item.rowKind);
+      const kindBadge = item.rowKind === 'minus' ? '<span class="badge minus">کسربها</span>' : item.rowKind === 'plus' ? '<span class="badge plus">اضافه‌بها</span>' : `<span class="badge">${esc(item.chapter)}</span>`;
+      const starBadge = item.pricing === 'star' ? ' <span class="badge star">ستاره‌دار</span>' : '';
+      return `<div class="result-row">
+        <div class="info">
+          <span class="code">${esc(item.code)}</span> ${kindBadge}${starBadge}
+          <div class="title">${esc(item.title)}</div>
+          <small>${esc(item.unit)} · بهای واحد: <span class="num">${item.pricing === 'star' ? 'بدون بها' : money(Core.dec(item.unitPrice))}</span> ریال</small>
+        </div>
+        <button class="${added ? '' : 'primary'} small" data-action="add-item" data-code="${esc(item.code)}" data-kind="${esc(item.rowKind)}" ${added ? 'disabled' : ''}>${added ? 'افزوده شد' : 'افزودن'}</button>
+      </div>`;
+    })
+    .join('');
+}
+
+function projectRowCard(row: Core.Row): string {
+  const project = activeProject();
+  if (!project) return '';
+  const base = Core.baseAmount(row);
+  const adjusted = Core.adjustedAmount(project, row);
+  const kindBadge = row.rowKind === 'minus' ? '<span class="badge minus">کسربها</span>' : row.rowKind === 'plus' ? '<span class="badge plus">اضافه‌بها</span>' : '';
+  const starBadge = row.pricing === 'star' ? '<span class="badge star">ستاره‌دار</span>' : '';
+  const pkBadge = Core.AppendixMatching.isPayaKar(row) ? '<span class="badge payakar">پای کار</span>' : '';
+  const showAdjusted = adjusted !== base;
+  return `<div class="row-card">
+    <div class="head">
+      <span class="code">${esc(row.code)}</span>
+      ${kindBadge}${starBadge}${pkBadge}
+      <span class="muted" style="font-size:12px">${esc(row.unit)}</span>
+    </div>
+    <div class="title">${esc(row.title)}</div>
+    <div class="inputs">
+      <div><label>مقدار</label><input class="num" inputmode="decimal" data-row-id="${esc(row.id)}" data-row-field="quantity" value="${esc(row.quantity)}" /></div>
+      <div><label>بهای واحد (ریال)</label><input class="num" inputmode="decimal" data-row-id="${esc(row.id)}" data-row-field="unitPrice" value="${esc(row.unitPrice)}" /></div>
+    </div>
+    <div class="foot">
+      <label class="check"><input type="checkbox" data-row-id="${esc(row.id)}" data-row-field="isPayaKar" ${row.isPayaKar ? 'checked' : ''} /> پای کار</label>
+      <label class="check"><input type="checkbox" data-row-id="${esc(row.id)}" data-row-field="noAdjustment" ${row.noAdjustment ? 'checked' : ''} /> فاقد تعدیل</label>
+      <span class="amount num">${money(base)} ریال${showAdjusted ? ` <small>(با تعدیل: ${money(adjusted)})</small>` : ''}</span>
+    </div>
+    <div style="text-align:left;margin-top:4px"><button class="danger small" data-action="remove-row" data-id="${esc(row.id)}">حذف ردیف</button></div>
+  </div>`;
+}
+
+function rowsView(project: Core.Project): string {
+  const q = rowQuery.trim().toLowerCase();
+  const qDigits = Jalali.normalizeDigits(rowQuery).replace(/[^0-9]/g, '');
+  const chaptersInUse = Array.from(new Set(project.rows.map((r) => r.chapter))).sort();
+  const filtered = project.rows.filter((r) => {
+    if (rowChapter && r.chapter !== rowChapter) return false;
+    if (!q) return true;
+    if (qDigits && r.code.includes(qDigits)) return true;
+    return r.title.toLowerCase().includes(q) || r.code.includes(q);
+  });
+  const shown = filtered.slice(0, rowLimit);
+  const baseTotal = Core.sum(project.rows.map((r) => Core.baseAmount(r)));
+  const resultsHtml = searchResultsHtml();
+  return `
+    <div class="card">
+      <h2>جستجو و افزودن ردیف از بسته ۱۴۰۴</h2>
+      <input id="item-search" placeholder="جستجو در ${items.length} ردیف: کد یا شرح (مثلاً 080101 یا بتن)" value="${esc(searchQuery)}" autocomplete="off" />
+      <div id="search-results" style="margin-top:8px">${resultsHtml}</div>
+    </div>
+
+    <div class="card">
+      <h2>ردیف‌های پروژه <span class="spacer"></span> <small>${project.rows.length} ردیف · جمع پایه: <span class="num">${money(baseTotal)}</span> ریال</small></h2>
+      <div class="grid">
+        <div>${field('فیلتر فصل', `<select id="row-chapter"><option value="">همه فصل‌ها</option>${chaptersInUse.map((c) => `<option value="${esc(c)}" ${c === rowChapter ? 'selected' : ''}>${esc(c)} — ${esc(rowTitleShort(chapterTitle(c), 30))}</option>`).join('')}</select>`)}</div>
+        <div>${field('جستجو در ردیف‌های پروژه', `<input id="row-query" value="${esc(rowQuery)}" placeholder="کد یا شرح" autocomplete="off" />`)}</div>
+      </div>
+      ${project.rows.length === 0 ? '<p class="muted">هنوز ردیفی نداری. از جستجوی بالا ردیف اضافه کن، یا از «خانه» پروژه نمونه ۱۴۰۴ را بارگذاری کن.</p>' : ''}
+      <div style="margin-top:10px">${shown.map(projectRowCard).join('')}</div>
+      ${filtered.length > shown.length ? `<div style="text-align:center"><button data-action="show-more-rows">نمایش ${Math.min(60, filtered.length - shown.length)} ردیف بیشتر (از ${filtered.length})</button></div>` : ''}
+    </div>
+
+    <div class="card">
+      <h2>افزودن ردیف دستی (آیتم ستاره‌دار / فاکتوری)</h2>
+      <div class="grid">
+        ${field('کد (رقم و خط تیره)', `<input id="custom-code" class="num" placeholder="مثلاً 50-205" inputmode="numeric" />`)}
+        ${field('واحد', `<input id="custom-unit" placeholder="مترمربع، مقطوع، …" />`)}
+        ${field('شرح', `<input id="custom-title" placeholder="شرح آیتم" style="grid-column:1/-1" />`)}
+        ${field('نوع قیمت', `<select id="custom-pricing"><option value="unit">عادی (واحد)</option><option value="star">ستاره‌دار (بدون بها)</option><option value="factorial">فاکتوری</option></select>`)}
+        ${field('نوع ردیف', `<select id="custom-kind"><option value="base">پایه</option><option value="plus">اضافه‌بها</option><option value="minus">کسربها</option></select>`)}
+        ${field('بهای واحد (ریال)', `<input id="custom-price" class="num" inputmode="decimal" value="0" />`)}
+        ${field('مقدار', `<input id="custom-qty" class="num" inputmode="decimal" value="0" />`)}
+      </div>
+      <label class="check" style="display:flex;align-items:center;gap:6px;margin:10px 0;color:var(--ink);font-size:13px">
+        <input type="checkbox" id="custom-payakar" /> آیتم پای کار (ضریب کاهش در صورت‌وضعیت، تعدیل با شاخص فصل مقصد)
+      </label>
+      <button class="primary" data-action="add-custom">افزودن ردیف دستی</button>
+      <small>کد باید رقم و خط تیره باشد، دست‌کم دو رقم، بدون خط تیره در ابتدا/انتها (BR-07). فصل = دو رقم اول کد.</small>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Shared report sections
+// ---------------------------------------------------------------------------
+
+function chaptersTable(project: Core.Project): string {
+  const chapters = Core.chapterTotals(project);
+  const isStatement = project.section === 'statement';
+  const rows = chapters
+    .map((c) => {
+      const factor = Core.factorFor(project.coefficients, c.chapter, 'unit');
+      return `<tr>
+        <td>${esc(c.chapter)}</td>
+        <td>${esc(rowTitleShort(chapterTitle(c.chapter), 48))}</td>
+        <td class="num">${money(c.normal)}</td>
+        <td class="num">${money(c.plus)}</td>
+        <td class="num">${money(c.minus)}</td>
+        ${isStatement ? `<td class="num">${money(c.payaKar)}</td>` : ''}
+        <td class="num">${money(c.star)}</td>
+        <td class="num">${money(c.factorial)}</td>
+        <td class="num">${factorText(factor)}</td>
+        <td class="num">${money(c.final)}</td>
+      </tr>`;
+    })
+    .join('');
+  return `<div class="table-wrap"><table>
+    <thead><tr>
+      <th>فصل</th><th>عنوان</th><th class="num">عادی</th><th class="num">اضافه‌بها</th><th class="num">کسربها</th>
+      ${isStatement ? '<th class="num">پای کار</th>' : ''}
+      <th class="num">ستاره‌دار</th><th class="num">فاکتوری</th><th class="num">ضریب</th><th class="num">جمع فصل (ریال)</th>
+    </tr></thead>
+    <tbody>${rows || `<tr><td colspan="10" class="muted">ردیفی در پروژه نیست.</td></tr>`}</tbody>
+  </table></div>`;
+}
+
+function totalsSummaryHtml(project: Core.Project): string {
+  const totals = Core.bookletsTotals(project);
+  const isStatement = project.section === 'statement';
+  const chapters = Core.chapterTotals(project);
+  const rows = project.rows;
+  const st = statementCopy(project);
+  const workTotal = Core.sum(rows.map((r) => Core.adjustedAmount(st, r)));
+  const payaKarBase = Core.sum(rows.filter((r) => Core.AppendixMatching.isPayaKar(r)).map((r) => Core.adjustedAmount(st, r)));
+  const payaKarFactor = Core.dec(st.coefficients.payaKarFactor || '0.70');
+  const payaKarAmount = Core.mul(payaKarBase, payaKarFactor);
+  const chaptersTotal = Core.sum(chapters.map((c) => c.final));
+
+  return `
+    <div class="total-line"><span>جمع فصل‌ها (${chapters.length} فصل)</span><span class="num">${money(chaptersTotal)}</span></div>
+    <div class="total-line"><span>تجهیز و برچیدن (فصل ۴۲/۹۹، جدا از جمع فصل‌ها)</span><span class="num">${money(totals.equipmentTotal)}</span></div>
+    <div class="total-line"><span>تعدیل خالص (خطوط دستی)</span><span class="num">${money(totals.adjustmentNet)}</span></div>
+    <div class="total-line grand"><span>${isStatement ? 'جمع صورت‌وضعیت با پای کار' : 'جمع کل ' + sectionLabel(project.section)}</span><span class="num">${money(totals.grandTotal)}</span></div>
+    ${!isStatement
+      ? `<div class="alert note" style="margin-top:10px">ردیف پای کار در برآورد با بهای کامل حساب می‌شود؛ پای کار فقط در صورت‌وضعیت اعمال می‌شود (ADR-0017).</div>`
+      : `<div class="total-line" style="margin-top:8px"><span>جمع کارکرد برگه مالی (با تعدیل، بدون کاهش پای کار)</span><span class="num">${money(workTotal)}</span></div>
+         <div class="total-line"><span>مبلغ پای کار (ضریب ${factorText(payaKarFactor)})</span><span class="num">${money(payaKarAmount)}</span></div>
+         <div class="total-line grand"><span>جمع برگه مالی با پای کار</span><span class="num">${money(chaptersTotal + totals.equipmentTotal)}</span></div>`}
+  `;
+}
+
+function summaryView(project: Core.Project): string {
+  const totals = Core.bookletsTotals(project);
+  const isStatement = project.section === 'statement';
+  return `
+    <div class="card">
+      <h2>خلاصه متره و برگه مالی <span class="spacer"></span> <span class="badge">${esc(sectionLabel(project.section))}</span></h2>
+      <div class="grid" style="margin-bottom:10px">
+        <div>${field('بخش محاسبه', `<select data-project-field="section"><option value="estimate" ${project.section === 'estimate' ? 'selected' : ''}>برآورد</option><option value="proposal" ${project.section === 'proposal' ? 'selected' : ''}>پیشنهاد قیمت</option><option value="statement" ${project.section === 'statement' ? 'selected' : ''}>صورت‌وضعیت</option></select>`)}</div>
+        <div>${field('نام پروژه', `<input data-project-field="name" value="${esc(project.name)}" />`)}</div>
+      </div>
+      ${chaptersTable(project)}
+    </div>
+    <div class="card">
+      <h2>برگه مالی</h2>
+      ${totalsSummaryHtml(project)}
+      ${!isStatement ? `<div style="margin-top:10px"><button class="primary" data-action="make-statement">تبدیل بخش به صورت‌وضعیت و اعمال پای کار</button></div>` : ''}
+    </div>
+    <div class="card">
+      <h2>مقایسه با نمونه رسمی (تست) ${project.sampleQuantities ? '<span class="badge">پروژه نمونه</span>' : ''}</h2>
+      <p class="muted" style="font-size:13px">اگر پروژه «نمونه ۱۴۰۴» با مقدارهای پیش‌فرض و ضرایب پیش‌فرض باشد:</p>
+      <div class="total-line"><span>جمع کل برآورد (بخش برآورد)</span><span class="num">216,839,406,070</span></div>
+      <div class="total-line"><span>جمع صورت‌وضعیت با پای کار ۷۰٪</span><span class="num">210,736,675,270</span></div>
+      <small>مقدار مورد انتظار: ${money(totals.grandTotal)} در بخش فعلی (${esc(sectionLabel(project.section))}).</small>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Statement (صورت‌وضعیت + تعدیل)
+// ---------------------------------------------------------------------------
+
+function statementView(project: Core.Project): string {
+  const st = statementCopy(project);
+  const adj = project.adjustment;
+  const endDate = project.contract.endDate;
+  const factor = adj.enabled ? Core.adjustmentFactor(adj, endDate) : Core.ONE;
+  const total = Core.statementTotal(st);
+  const workTotal = Core.sum(project.rows.map((r) => Core.adjustedAmount(st, r)));
+  const payaKarBase = Core.sum(project.rows.filter((r) => Core.AppendixMatching.isPayaKar(r)).map((r) => Core.adjustedAmount(st, r)));
+  const payaKarFactor = Core.dec(st.coefficients.payaKarFactor || '0.70');
+  const payaKarAmount = Core.mul(payaKarBase, payaKarFactor);
+  const lines = adj.enabled ? Core.periodLines(total, adj, endDate) : [];
+
+  const periodRows = adj.periods
+    .map((p, index) => {
+      const days = Core.periodDays(p);
+      return `<tr>
+        <td><input class="num" data-period-index="${index}" data-period-field="fromDate" value="${esc(p.fromDate)}" placeholder="1404/01/01" inputmode="numeric" style="width:105px" /></td>
+        <td><input class="num" data-period-index="${index}" data-period-field="toDate" value="${esc(p.toDate)}" placeholder="1404/03/31" inputmode="numeric" style="width:105px" /></td>
+        <td class="num"><input class="num" data-period-index="${index}" data-period-field="indexValue" value="${esc(p.indexValue)}" inputmode="decimal" style="width:80px" /></td>
+        <td class="num"><input class="num" data-period-index="${index}" data-period-field="coefficient" value="${esc(p.coefficient)}" inputmode="decimal" style="width:65px" /></td>
+        <td class="num">${days || '—'}</td>
+        <td><button class="danger small" data-action="remove-period" data-index="${index}">حذف</button></td>
+      </tr>`;
+    })
+    .join('');
+
+  const lineRows = lines
+    .map((line) => `<tr>
+      <td>${esc(line.label)}</td>
+      <td class="num">${line.days}</td>
+      <td class="num">${factorText(line.share)}</td>
+      <td class="num">${factorText(line.indexValue)}</td>
+      <td class="num">${factorText(line.coefficient)}</td>
+      <td class="num">${money(line.workAmount)}</td>
+      <td class="num">${money(line.adjustmentAmount)}</td>
+    </tr>`)
+    .join('');
+
+  return `
+    <div class="card">
+      <h2>صورت‌وضعیت و پای کار</h2>
+      <p class="muted" style="font-size:13px">این صفحه مستقل از بخش پروژه، همیشه با بخش «صورت‌وضعیت» حساب می‌کند: ردیف‌های پای کار (پیوست ۱ و تیک پای کار) با ضریب کاهش پای کار و ردیف‌های پیوست ۱ در فصل مقصد جمع می‌شوند (ADR-0017/0015).</p>
+      <div class="total-line"><span>جمع کارکرد با تعدیل (قبل از کاهش پای کار)</span><span class="num">${money(workTotal)}</span></div>
+      <div class="total-line"><span>ردیف‌های پای کار با ضریب ${factorText(payaKarFactor)}</span><span class="num">${money(payaKarAmount)}</span></div>
+      <div class="total-line grand"><span>جمع صورت‌وضعیت</span><span class="num">${money(total)}</span></div>
+      <div class="total-line"><span>ضریب تعدیل فعلی</span><span class="num">${factorText(factor)}</span></div>
+      ${!adj.enabled ? '<div class="alert note" style="margin-top:8px">تعدیل خاموش است؛ ضریب تعدیل هر ردیف ۱ است.</div>' : ''}
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="primary" data-action="make-statement">تهیه صورت‌وضعیت از ${money(total)}</button>
+        <button data-action="view" data-view="summary">دیدن خلاصه و برگه مالی</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>تعدیل صورت‌وضعیت (BR-20 تا BR-24)</h2>
+      <label class="check" style="display:flex;align-items:center;gap:8px;margin-bottom:10px;color:var(--ink);font-size:13px">
+        <input type="checkbox" data-adjustment-field="enabled" ${adj.enabled ? 'checked' : ''} /> تعدیل فعال است
+      </label>
+      <div class="grid cols-3">
+        ${field('شاخص دوره مبنا (baseIndex)', `<input class="num" inputmode="decimal" data-adjustment-field="baseIndex" value="${esc(adj.baseIndex)}" />`)}
+        ${field('ضریب پیمان (بدون دوره)', `<input class="num" inputmode="decimal" data-adjustment-field="contractCoefficient" value="${esc(adj.contractCoefficient)}" />`)}
+        ${field('شاخص علی‌الحساب (BR-23)', `<input class="num" inputmode="decimal" data-adjustment-field="interimIndex" value="${esc(adj.interimIndex)}" />`)}
+        ${field('میانگین پس از خاتمه (BR-24)', `<input class="num" inputmode="decimal" data-adjustment-field="postCompletionAverage" value="${esc(adj.postCompletionAverage)}" />`)}
+        ${field('روش میانگین پس از خاتمه', `<select data-adjustment-field="postCompletionMethod"><option value="عادی" ${adj.postCompletionMethod === 'عادی' ? 'selected' : ''}>عادی</option><option value="وزنی" ${adj.postCompletionMethod === 'وزنی' ? 'selected' : ''}>وزنی</option></select>`)}
+        ${field('تاریخ خاتمه مجاز (قرارداد)', `<input class="num" inputmode="numeric" data-project-field="contract.endDate" value="${esc(endDate)}" placeholder="1404/12/29" />`)}
+      </div>
+      <h3 style="margin-top:14px">ساخت دوره‌های کارکرد (اینترپوله سه‌ماهه — BR-21)</h3>
+      <div class="grid cols-3">
+        ${field('تاریخ صورت‌وضعیت قبلی', `<input id="stmt-prev-date" class="num" inputmode="numeric" placeholder="1404/01/01" />`)}
+        ${field('تاریخ صورت‌وضعیت فعلی', `<input id="stmt-cur-date" class="num" inputmode="numeric" placeholder="1404/06/31" />`)}
+        <div class="field" style="display:flex;align-items:end"><button class="primary" data-action="make-periods" style="width:100%">ساخت دوره‌های کارکرد</button></div>
+      </div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table>
+          <thead><tr><th>از تاریخ</th><th>تا تاریخ</th><th class="num">شاخص دوره</th><th class="num">وزن</th><th class="num">روز</th><th></th></tr></thead>
+          <tbody>${periodRows || '<tr><td colspan="6" class="muted">دوره‌ای ثبت نشده. تاریخ‌ها را بزن و «ساخت دوره‌های کارکرد» را فشار بده، یا یک دوره دستی اضافه کن.</td></tr>'}</tbody>
+        </table>
+      </div>
+      <div style="margin-top:8px"><button data-action="add-period">افزودن دوره دستی</button></div>
+      <small>وزن = سهم روزهای کارکرد دوره از کل روزهای بازه؛ اگر تاریخ دوره‌ها خالی/نامعتبر باشد وزن از فیلد «وزن» می‌آید (ADR-0016).</small>
+      ${lines.length > 0
+        ? `<h3 style="margin-top:14px">خطوط تعدیل (مابه‌التفاوت × سهم دوره × ضریب)</h3>
+           <div class="table-wrap"><table>
+             <thead><tr><th>دوره</th><th class="num">روز</th><th class="num">سهم</th><th class="num">شاخص مؤثر</th><th class="num">ضریب</th><th class="num">مبلغ کارکرد</th><th class="num">مبلغ تعدیل</th></tr></thead>
+             <tbody>${lineRows}</tbody>
+           </table></div>`
+        : ''}
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Reports
+// ---------------------------------------------------------------------------
+
+function reportHead(project: Core.Project, title: string): string {
+  return `<div class="report-head">
+    <h1>${esc(title)}</h1>
+    <div class="meta">${esc(project.name)} · ${esc(sectionLabel(project.section))} · سال ${project.baseYear} · بسته ${esc(pkg?.packageId ?? '1404.abnieh')}</div>
+    <div class="meta">تاریخ چاپ: ${esc(jalaliToday())}</div>
+    ${project.contract.title ? `<div class="meta">پیمان: ${esc(project.contract.title)} · کارفرما: ${esc(project.contract.employer)} · پیمانکار: ${esc(project.contract.contractor)}</div>` : ''}
+  </div>`;
+}
+
+function buildReportHtml(project: Core.Project, kind: string): string {
+  const parts: string[] = [];
+  const titles: Record<string, string> = {
+    summary: 'خلاصه متره',
+    financial: 'برگه مالی',
+    statement: 'صورت‌وضعیت',
+    rows: 'ریز متره',
+    full: 'گزارش کامل برآورد و صورت‌وضعیت',
+  };
+  const title = titles[kind] ?? titles.full;
+  parts.push(reportHead(project, title));
+
+  const stProject = statementCopy(project);
+  if (kind === 'summary' || kind === 'financial' || kind === 'full' || kind === 'statement') {
+    if (kind === 'statement') {
+      parts.push('<h2>خلاصه صورت‌وضعیت</h2>');
+      parts.push(chaptersTable(stProject));
+      const totals = Core.bookletsTotals(stProject);
+      parts.push(`<div class="total-line"><span>جمع کارکرد (با تعدیل، قبل از کاهش پای کار)</span><span class="num">${money(Core.sum(stProject.rows.map((r) => Core.adjustedAmount(stProject, r))))}</span></div>`);
+      parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت با پای کار</span><span class="num">${money(totals.grandTotal)}</span></div>`);
+      if (project.adjustment.enabled) {
+        parts.push(`<p>ضریب تعدیل: ${factorText(Core.adjustmentFactor(project.adjustment, project.contract.endDate))}</p>`);
+      }
+    } else {
+      parts.push(`<h2>خلاصه متره و برگه مالی (${esc(sectionLabel(project.section))})</h2>`);
+      parts.push(chaptersTable(project));
+      const totals = Core.bookletsTotals(project);
+      parts.push(`<div class="total-line"><span>جمع فصل‌ها</span><span class="num">${money(Core.sum(Core.chapterTotals(project).map((c) => c.final)))}</span></div>`);
+      parts.push(`<div class="total-line"><span>تجهیز و برچیدن</span><span class="num">${money(totals.equipmentTotal)}</span></div>`);
+      parts.push(`<div class="total-line"><span>تعدیل خالص</span><span class="num">${money(totals.adjustmentNet)}</span></div>`);
+      parts.push(`<div class="total-line"><strong>جمع کل</strong><span class="num"><strong>${money(totals.grandTotal)}</strong></span></div>`);
+    }
+  }
+  if (kind === 'statement' || kind === 'full') {
+    const totalsSt = Core.bookletsTotals(stProject);
+    parts.push('<h2>صورت‌وضعیت (با پای کار)</h2>');
+    parts.push(chaptersTable(stProject));
+    parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت با پای کار</span><span class="num">${money(totalsSt.grandTotal)}</span></div>`);
+    if (project.adjustment.enabled) {
+      parts.push(`<p>ضریب تعدیل: ${factorText(Core.adjustmentFactor(project.adjustment, project.contract.endDate))}</p>`);
+    }
+  }
+  if (kind === 'rows' || kind === 'full') {
+    parts.push('<h2>ریز متره</h2>');
+    const rows = project.rows
+      .map((r, index) => `<tr>
+        <td>${index + 1}</td><td class="num">${esc(r.code)}</td><td>${esc(r.title)}</td><td>${esc(r.unit)}</td>
+        <td class="num">${esc(r.quantity)}</td><td class="num">${money(Core.dec(r.unitPrice || '0'))}</td><td class="num">${money(Core.baseAmount(r))}</td>
+      </tr>`)
+      .join('');
+    parts.push(`<table><thead><tr><th>#</th><th>کد</th><th>شرح</th><th>واحد</th><th>مقدار</th><th>بهای واحد</th><th>مبلغ (ریال)</th></tr></thead><tbody>${rows}</tbody></table>`);
+  }
+  parts.push(`<div class="signatures"><div>مهر و امضای پیمانکار</div><div>مهر و امضای مشاور</div><div>مهر و امضای کارفرما</div></div>`);
+  parts.push(`<div class="meta" style="margin-top:10pt;font-size:9pt">تولیدشده با نسخه وب آزمایشی تکسا موبایل — داده ۱۴۰۴ ابنیه (منبع غیررسمی imetre.ir). این خروجی جایگزین نسخه iOS یا اسناد رسمی نیست.</div>`);
+  return parts.join('');
+}
+
+function reportsView(project: Core.Project): string {
+  const kinds = [
+    ['full', 'گزارش کامل'],
+    ['summary', 'خلاصه متره'],
+    ['financial', 'برگه مالی'],
+    ['statement', 'صورت‌وضعیت'],
+    ['rows', 'ریز متره'],
+  ] as const;
+  return `
+    <div class="card">
+      <h2>گزارش‌ها و خروجی PDF</h2>
+      <div class="grid">
+        ${field('نوع گزارش', `<select id="report-kind">${kinds.map(([k, label]) => `<option value="${k}" ${k === reportKind ? 'selected' : ''}>${label}</option>`).join('')}</select>`)}
+        <div class="field" style="display:flex;align-items:end;gap:8px">
+          <button class="primary" data-action="print-report" style="flex:1">چاپ / ذخیره PDF</button>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin-top:8px">در Safari دکمه «چاپ / ذخیره PDF» را بزن؛ سپس در پنجره چاپ، پایین صفحه «Share» یا «Save to Files» را انتخاب کن تا فایل PDF ذخیره شود. برای نمایش کامل جدول‌ها، گوشی را افقی بگیر یا اندازه کاغذ A4 را انتخاب کن.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button data-action="preview-report">پیش‌نمایش گزارش در صفحه</button></div>
+    </div>
+    <div class="card">
+      <h2>پیش‌نمایش</h2>
+      ${reportPreview === '' ? '<p class="muted">گزارش را انتخاب کن و «پیش‌نمایش گزارش در صفحه» را بزن.</p>' : `<div style="overflow-x:auto">${reportPreview}</div>`}
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Data
+// ---------------------------------------------------------------------------
+
+function dataView(): string {
+  const starCount = items.filter((i) => i.pricing === 'star').length;
+  const minusCount = items.filter((i) => i.rowKind === 'minus').length;
+  const plusCount = items.filter((i) => i.rowKind === 'plus').length;
+  const appendixCount = items.filter((i) => i.appendix).length;
+  const chapterCounts = new Map<string, number>();
+  for (const item of items) chapterCounts.set(item.chapter, (chapterCounts.get(item.chapter) ?? 0) + 1);
+  const chapterRows = (pkg?.chapters ?? [])
+    .map((c) => `<tr><td>${esc(c.code)}</td><td>${esc(c.title)}</td><td class="num">${chapterCounts.get(c.code) ?? 0}</td></tr>`)
+    .join('');
+  const extra = pkg?.booklets?.map((b) => `<li>دفترچه ${esc(b.code)}: ${esc(b.title)}</li>`).join('') ?? '';
+  return `
+    <div class="card">
+      <h2>داده پایه — بسته ۱۴۰۴ ابنیه</h2>
+      ${!pkg ? '<p class="muted">اطلاعات بسته بارگذاری نشد (برای اولین بار به اینترنت نیاز است).</p>' : ''}
+      <div class="total-line"><span>شناسه بسته</span><span class="num">${esc(pkg?.packageId ?? '1404.abnieh')}</span></div>
+      <div class="total-line"><span>سال / رشته</span><span>${esc(pkg?.baseYear ?? 1404)} / ${esc(pkg?.branch ?? 'abnieh')}</span></div>
+      <div class="total-line"><span>نسخه داده</span><span class="num">${esc(pkg?.dataVersion ?? '')}</span></div>
+      <div class="total-line"><span>تاریخ انتشار</span><span class="num">${esc(pkg?.publishedAt ?? '')}</span></div>
+      <div class="total-line"><span>منبع</span><span>${esc(pkg?.source?.name ?? 'ایمتره (غیررسمی)')}</span></div>
+      <div class="total-line"><span>اعتماد</span><span class="num">${esc(pkg?.source?.trust ?? 'unofficial')}</span></div>
+      <div class="total-line"><span>چک‌سام</span><span class="num" style="font-size:10px">${esc(pkg?.checksum ? pkg.checksum.slice(0, 16) + '…' : '—')}</span></div>
+      ${pkg?.attribution ? `<small>${esc(pkg.attribution)}</small>` : ''}
+      <div class="alert note" style="margin-top:10px">این داده غیررسمی است (imetre.ir + اکسل ثالث). صحت نهایی با منابع رسمی mporg.ir / faragamara.ir است.</div>
+    </div>
+    <div class="card">
+      <h2>شمارش ردیف‌ها</h2>
+      <div class="total-line"><span>همه ردیف‌های ابنیه ۱۴۰۴</span><span class="num">${items.length}</span></div>
+      <div class="total-line"><span>ردیف‌های عادی (با بهای واحد)</span><span class="num">${items.length - starCount}</span></div>
+      <div class="total-line"><span>ردیف‌های ستاره‌دار (بدون بها)</span><span class="num">${starCount}</span></div>
+      <div class="total-line"><span>اضافه‌بها</span><span class="num">${plusCount}</span></div>
+      <div class="total-line"><span>کسربها (بهای واحد منفی)</span><span class="num">${minusCount}</span></div>
+      <div class="total-line"><span>ردیف‌های پیوست ۱ (مصالح پای کار)</span><span class="num">${appendixCount}</span></div>
+      ${extra ? `<small>${extra}</small>` : ''}
+    </div>
+    <div class="card">
+      <h2>فصول بسته</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>کد</th><th>عنوان</th><th class="num">تعداد ردیف</th></tr></thead>
+        <tbody>${chapterRows || '<tr><td colspan="3" class="muted">اطلاعات فصل‌ها در دسترس نیست.</td></tr>'}</tbody>
+      </table></div>
+      <small>فصل ۴۱ (پیوست ۱) در جمع فصل‌ها به فصل مقصد تطبیق می‌شود؛ فصل‌های ۴۲ و ۹۹ (تجهیز و برچیدن) جدا از جمع فصل‌ها هستند.</small>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Guide
+// ---------------------------------------------------------------------------
+
+function guideView(): string {
+  return `
+    <div class="card">
+      <h2>راهنمای تست سریع</h2>
+      <ol style="margin:0;padding-inline-start:18px">
+        <li>از تب <strong>خانه و پروژه‌ها</strong> دکمه «بارگذاری پروژه نمونه ۱۴۰۴» را بزن. این کار ۱۵۶۵ ردیف بسته ۱۴۰۴ ابنیه را با مقدارهای پیش‌فرض تست (الگوی (i mod 5 + 1) × ۱۰) می‌سازد.</li>
+        <li>به تب <strong>خلاصه و برگه مالی</strong> برو: جمع کل برآورد باید <span class="num">216,839,406,070</span> ریال باشد.</li>
+        <li>بخش محاسبه را روی <strong>صورت‌وضعیت</strong> بگذار (یا در تب صورت‌وضعیت دکمه «تهیه صورت‌وضعیت» را بزن): جمع باید <span class="num">210,736,675,270</span> ریال باشد (کاهش ۳۰٪ مبلغ ۴۶ ردیف پای کار پیوست ۱؛ ADR-0017).</li>
+        <li>در <strong>ریز متره</strong> دنبال کد ۴۱۰۲۰۲ (ماسه شسته) بگرد؛ در برآورد در فصل ۰۸ با بهای کامل است و در صورت‌وضعیت با ضریب ۰٫۷۰ در ستون «پای کار» فصل ۰۸ می‌آید.</li>
+        <li>در <strong>صورت‌وضعیت</strong> تعدیل را روشن کن، شاخص مبنا و شاخص دوره را بده و «ساخت دوره‌های کارکرد» را بزن تا ضریب تعدیل و خطوط تعدیل را ببینی.</li>
+        <li>در <strong>گزارش‌ها</strong> نوع گزارش را انتخاب کن و «چاپ / ذخیره PDF» را بزن؛ در پنجره چاپ Safari گزینه Share یا Save to Files را انتخاب کن.</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h2>نصب روی صفحه اصلی (PWA) و کار آفلاین</h2>
+      <ol style="margin:0;padding-inline-start:18px">
+        <li>در Safari دکمه <strong>Share</strong> (مربع با فلش) را بزن.</li>
+        <li><strong>Add to Home Screen</strong> را انتخاب کن.</li>
+        <li>بعد از اولین باز شدن، همه فایل‌ها و داده در مرورگر ذخیره می‌شوند و اپ بدون اینترنت هم باز می‌شود.</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h2>محدودیت‌های نسخه وب</h2>
+      <ul style="margin:0;padding-inline-start:18px">
+        <li>این نسخه فقط برای تست سریع و نمایش محاسبات است؛ نسخه اصلی iOS (TexaMobile) جدا باقی می‌ماند (ADR-0019).</li>
+        <li>داده‌ها در حافظه مرورگر همین گوشی ذخیره می‌شوند. با پاک‌کردن داده‌های سایت یا استفاده از حالت خصوصی Safari پاک می‌شوند.</li>
+        <li>کپی/مقایسه/مادر/آنالیز بها/پشتیبان‌گیری در این نسخه نیست.</li>
+        <li>داده ۱۴۰۴ ابنیه غیررسمی است؛ اعتبار نهایی با منابع رسمی است.</li>
+      </ul>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Render
+// ---------------------------------------------------------------------------
+
+function render(): void {
+  const root = document.getElementById('app');
+  if (!root) return;
+  const scrollY = window.scrollY;
+  const project = activeProject();
+  const activeView = view;
+
+  const tabs = VIEWS.map(([key, label]) => `<button data-action="view" data-view="${key}" class="${activeView === key ? 'active' : ''}">${label}</button>`).join('');
+
+  let body = '';
+  if (activeView === 'home') body = homeView();
+  else if (activeView === 'guide') body = guideView();
+  else if (activeView === 'data') body = dataView();
+  else if (!project) {
+    body = `<div class="card"><h2>پروژه‌ای انتخاب نشده</h2><p class="muted">از تب «خانه و پروژه‌ها» یک پروژه بساز یا پروژه نمونه ۱۴۰۴ را بارگذاری کن.</p><button class="primary" data-action="view" data-view="home">رفتن به خانه</button></div>`;
+  } else if (activeView === 'rows') body = rowsView(project);
+  else if (activeView === 'summary') body = summaryView(project);
+  else if (activeView === 'statement') body = statementView(project);
+  else if (activeView === 'reports') body = reportsView(project);
+  else if (activeView === 'project') body = projectView(project);
+
+  const projectBar = project && ['rows', 'summary', 'statement', 'reports', 'project'].includes(activeView)
+    ? `<div class="project-bar">
+        <select data-action="switch-project" aria-label="انتخاب پروژه">
+          ${store.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === store.activeId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+        </select>
+        <span class="badge">${esc(sectionLabel(project.section))}</span>
+        <span class="name" style="font-size:12px">${project.rows.length} ردیف</span>
+        <button class="primary small" data-action="view" data-view="summary">خلاصه</button>
+      </div>`
+    : '';
+
+  root.innerHTML = `
+    <header class="topbar">
+      <div class="topbar-row">
+        <img class="logo" src="./icons/icon-192.png" alt="" />
+        <div>
+          <div class="brand">تکسا موبایل</div>
+          <div class="sub">نسخه وب آزمایشی · بسته ۱۴۰۴ ابنیه (${items.length || 1565} ردیف)</div>
+        </div>
+        <span class="count">آفلاین ✓</span>
+      </div>
+    </header>
+    <nav class="tabs">${tabs}</nav>
+    <main class="wrap">
+      ${flash ? `<div class="alert ${flash.kind}">${esc(flash.text)}</div>` : ''}
+      ${projectBar}
+      ${body}
+    </main>`;
+  flash = null;
+  if (scrollY > 0) requestAnimationFrame(() => window.scrollTo(0, scrollY));
+}
+
+// ---------------------------------------------------------------------------
+// Project actions
+// ---------------------------------------------------------------------------
+
+function ensureSample(): void {
+  if (items.length === 0) {
+    setFlash('err', 'داده بسته ۱۴۰۴ بارگذاری نشده است. یک بار با اینترنت صفحه را باز کن.');
+    view = 'home';
+    render();
+    return;
+  }
+  const sample = Core.createSampleProject(items);
+  store.projects.unshift(sample);
+  store.activeId = sample.id;
+  saveStore();
+  view = 'summary';
+  setFlash('ok', 'پروژه نمونه ۱۴۰۴ ساخته شد: ۱۵۶۵ ردیف با مقدارهای پیش‌فرض تست.');
+  render();
+}
+
+function createNewProject(): void {
+  const input = document.getElementById('new-project-name') as HTMLInputElement | null;
+  const name = input?.value?.trim() ?? '';
+  if (!name) {
+    setFlash('err', 'نام پروژه را بنویس.');
+    render();
+    return;
+  }
+  const project = Core.createProject(name);
+  store.projects.unshift(project);
+  store.activeId = project.id;
+  saveStore();
+  view = 'rows';
+  setFlash('ok', 'پروژه ساخته شد. از ریز متره ردیف اضافه کن.');
+  render();
+}
+
+function addItem(code: string, kind: string): void {
+  const project = activeProject();
+  if (!project) return;
+  const item = items.find((i) => i.code === code && i.rowKind === kind);
+  if (!item) return;
+  if (project.rows.some((r) => r.code === item.code && r.rowKind === item.rowKind)) return;
+  const row = Core.rowFromItem(item, project.rows.length, false);
+  project.rows.push(row);
+  touch(project);
+  setFlash('ok', `ردیف ${item.code} اضافه شد.`);
+  render();
+}
+
+function addCustomRow(): void {
+  const project = activeProject();
+  if (!project) return;
+  const value = (id: string) => (document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null)?.value ?? '';
+  const codeRaw = value('custom-code');
+  const title = value('custom-title').trim();
+  const unit = value('custom-unit').trim();
+  const pricing = value('custom-pricing') as Core.Pricing;
+  const rowKind = value('custom-kind') as Core.RowKind;
+  const priceText = Jalali.parseNumberText(value('custom-price'));
+  const qtyText = Jalali.parseNumberText(value('custom-qty'));
+  if (!Core.ItemCode.isValid(codeRaw)) {
+    setFlash('err', 'کد نامعتبر است: فقط رقم و خط تیره، دست‌کم دو رقم، بدون خط تیره در ابتدا یا انتها (مثل 50-205).');
+    render();
+    return;
+  }
+  if (!title) {
+    setFlash('err', 'شرح آیتم را بنویس.');
+    render();
+    return;
+  }
+  if (priceText === null || qtyText === null) {
+    setFlash('err', 'بهای واحد و مقدار باید عدد باشند (مقدار منفی مجاز نیست).');
+    render();
+    return;
+  }
+  if (Core.dec(qtyText) < 0n) {
+    setFlash('err', 'مقدار نباید منفی باشد.');
+    render();
+    return;
+  }
+  if (rowKind !== 'minus' && pricing === 'unit' && Core.dec(priceText) < 0n) {
+    setFlash('err', 'بهای واحد منفی فقط برای ردیف کسربها مجاز است.');
+    render();
+    return;
+  }
+  const code = Core.ItemCode.normalize(codeRaw);
+  const custom: Core.Row = {
+    id: Core.newId(),
+    code,
+    title,
+    unit,
+    chapter: Core.ItemCode.chapter(code),
+    group: Core.ItemCode.group(code),
+    rowKind,
+    pricing,
+    unitPrice: pricing === 'star' ? priceText : priceText,
+    appendix: false,
+    quantity: qtyText,
+    isPayaKar: Boolean((document.getElementById('custom-payakar') as HTMLInputElement | null)?.checked),
+    noAdjustment: false,
+  };
+  project.rows.push(custom);
+  touch(project);
+  setFlash('ok', `ردیف دستی ${code} اضافه شد.`);
+  render();
+}
+
+function makeStatement(): void {
+  const project = activeProject();
+  if (!project) return;
+  project.section = 'statement';
+  touch(project);
+  setFlash('ok', 'بخش پروژه روی «صورت‌وضعیت» گذاشته شد؛ پای کار ۷۰٪ اعمال می‌شود.');
+  render();
+}
+
+function makePeriods(): void {
+  const project = activeProject();
+  if (!project) return;
+  const prev = (document.getElementById('stmt-prev-date') as HTMLInputElement | null)?.value ?? '';
+  const cur = (document.getElementById('stmt-cur-date') as HTMLInputElement | null)?.value ?? '';
+  if (!Jalali.isValid(prev) || !Jalali.isValid(cur)) {
+    setFlash('err', 'هر دو تاریخ را به شکل 1404/01/01 وارد کن.');
+    render();
+    return;
+  }
+  const periods = Core.interpolatePeriods(prev, cur);
+  if (periods.length === 0) {
+    setFlash('err', 'بازه تاریخ معتبر نیست (تاریخ فعلی باید بعد از تاریخ قبلی باشد).');
+    render();
+    return;
+  }
+  project.adjustment.periods = periods.map((p) => ({
+    fromDate: p.fromDate,
+    toDate: p.toDate,
+    coefficient: String(p.days),
+    indexValue: project.adjustment.interimIndex || '1',
+  }));
+  project.adjustment.enabled = true;
+  touch(project);
+  setFlash('ok', `${periods.length} دوره سه‌ماهه از اینترپوله ساخته شد. شاخص هر دوره را وارد کن.`);
+  render();
+}
+
+// ---------------------------------------------------------------------------
+// Field updates
+// ---------------------------------------------------------------------------
+
+function setProjectPath(project: Core.Project, path: string, rawValue: string, isCheckbox: boolean): void {
+  const value = rawValue.trim();
+  if (path === 'details') {
+    project.details = rawValue;
+    return;
+  }
+  if (path === 'section') {
+    project.section = value as Core.Project['section'];
+    return;
+  }
+  if (path === 'name') {
+    project.name = value || project.name;
+    return;
+  }
+  if (path.startsWith('contract.')) {
+    const key = path.slice('contract.'.length) as keyof Core.ContractInfo;
+    if (key === 'subjectToAdjustment') {
+      project.contract.subjectToAdjustment = isCheckbox;
+    } else if (key === 'durationDays') {
+      const n = Jalali.parseIntegerText(value);
+      project.contract.durationDays = n === null ? '0' : String(Math.max(0, n));
+    } else if (key === 'amount') {
+      const n = Jalali.parseNumberText(value);
+      project.contract.amount = n === null ? '0' : n;
+    } else if (key === 'startDate' || key === 'endDate') {
+      if (value !== '' && !Jalali.isValid(value)) {
+        setFlash('err', 'تاریخ باید به شکل 1404/01/01 باشد.');
+        return;
+      }
+      (project.contract as any)[key] = value;
+    } else {
+      (project.contract as any)[key] = rawValue;
+    }
+    return;
+  }
+  if (path.startsWith('coefficients.')) {
+    const rest = path.slice('coefficients.'.length);
+    if (rest === 'roundingStep') {
+      const n = Jalali.parseIntegerText(value);
+      if (n === null || n < 0 || n > 12) {
+        setFlash('err', 'تعداد ارقام اعشار باید عدد صحیح بین ۰ تا ۱۲ باشد.');
+        return;
+      }
+      project.coefficients.roundingStep = String(n);
+      return;
+    }
+    if (rest.startsWith('chapterFactors.')) {
+      const chapter = rest.slice('chapterFactors.'.length);
+      if (value === '') delete project.coefficients.chapterFactors[chapter];
+      else {
+        const n = Jalali.parseNumberText(value);
+        if (n === null) {
+          setFlash('err', 'ضریب فصل باید عدد باشد.');
+          return;
+        }
+        project.coefficients.chapterFactors[chapter] = n;
+      }
+      return;
+    }
+    if (rest.startsWith('itemTypeFactors.')) {
+      const type = rest.slice('itemTypeFactors.'.length);
+      if (value === '') delete project.coefficients.itemTypeFactors[type];
+      else {
+        const n = Jalali.parseNumberText(value);
+        if (n === null) {
+          setFlash('err', 'ضریب نوع آیتم باید عدد باشد.');
+          return;
+        }
+        project.coefficients.itemTypeFactors[type] = n;
+      }
+      return;
+    }
+    const allowed: (keyof Core.Coefficients)[] = ['listFactor', 'overhead', 'logical', 'difficulty', 'tunnelDifficulty', 'payaKarFactor', 'regionFactor'];
+    if (allowed.includes(rest as keyof Core.Coefficients)) {
+      const n = Jalali.parseNumberText(value);
+      if (n === null) {
+        setFlash('err', 'ضریب باید عدد باشد.');
+        return;
+      }
+      (project.coefficients as any)[rest] = n;
+    }
+  }
+}
+
+function updateRow(row: Core.Row, field: string, rawValue: string, isCheckbox: boolean): boolean {
+  if (field === 'quantity' || field === 'unitPrice') {
+    const n = Jalali.parseNumberText(rawValue);
+    if (n === null) {
+      setFlash('err', 'مقدار و بهای واحد باید عدد باشند.');
+      return false;
+    }
+    (row as any)[field] = n;
+    return true;
+  }
+  if (field === 'isPayaKar' || field === 'noAdjustment') {
+    (row as any)[field] = isCheckbox;
+    return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Event wiring
+// ---------------------------------------------------------------------------
+
+function handleClick(event: Event): void {
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+  const button = target.closest('[data-action]') as HTMLElement | null;
+  if (!button) return;
+  const action = button.dataset.action;
+  const project = activeProject();
+
+  if (action === 'view') {
+    const openId = button.dataset.open;
+    if (openId) store.activeId = openId;
+    view = button.dataset.view ?? 'home';
+    saveStore();
+    render();
+    return;
+  }
+  if (action === 'load-sample') {
+    ensureSample();
+    return;
+  }
+  if (action === 'create-project') {
+    createNewProject();
+    return;
+  }
+  if (action === 'open-project') {
+    store.activeId = button.dataset.id ?? store.activeId;
+    saveStore();
+    view = 'summary';
+    render();
+    return;
+  }
+  if (action === 'delete-project') {
+    const id = button.dataset.id;
+    const found = store.projects.find((p) => p.id === id);
+    if (!found) return;
+    if (!window.confirm(`پروژه «${found.name}» حذف شود؟`)) return;
+    store.projects = store.projects.filter((p) => p.id !== id);
+    if (store.activeId === id) store.activeId = store.projects[0]?.id ?? null;
+    saveStore();
+    setFlash('ok', 'پروژه حذف شد.');
+    render();
+    return;
+  }
+  if (!project) return;
+
+  if (action === 'add-item') {
+    addItem(button.dataset.code ?? '', button.dataset.kind ?? 'base');
+    return;
+  }
+  if (action === 'remove-row') {
+    const id = button.dataset.id;
+    project.rows = project.rows.filter((r) => r.id !== id);
+    touch(project);
+    render();
+    return;
+  }
+  if (action === 'add-custom') {
+    addCustomRow();
+    return;
+  }
+  if (action === 'show-more-rows') {
+    rowLimit += 60;
+    render();
+    return;
+  }
+  if (action === 'make-statement') {
+    makeStatement();
+    return;
+  }
+  if (action === 'make-periods') {
+    makePeriods();
+    return;
+  }
+  if (action === 'add-period') {
+    project.adjustment.periods.push({ fromDate: '', toDate: '', coefficient: '1', indexValue: project.adjustment.interimIndex || '1' });
+    touch(project);
+    render();
+    return;
+  }
+  if (action === 'remove-period') {
+    const index = Number(button.dataset.index);
+    project.adjustment.periods.splice(index, 1);
+    touch(project);
+    render();
+    return;
+  }
+  if (action === 'preview-report') {
+    reportPreview = buildReportHtml(project, reportKind);
+    render();
+    return;
+  }
+  if (action === 'print-report') {
+    const kindSel = document.getElementById('report-kind') as HTMLSelectElement | null;
+    if (kindSel) reportKind = kindSel.value;
+    const printArea = document.getElementById('print-area');
+    if (printArea) {
+      printArea.innerHTML = buildReportHtml(project, reportKind);
+    }
+    window.print();
+    return;
+  }
+}
+
+function handleChange(event: Event): void {
+  const target = event.target as HTMLInputElement | HTMLSelectElement | null;
+  if (!target) return;
+  const isCheckbox = target instanceof HTMLInputElement && target.type === 'checkbox';
+
+  if (target.dataset.action === 'switch-project') {
+    store.activeId = target.value;
+    saveStore();
+    render();
+    return;
+  }
+  if (target.id === 'report-kind') {
+    reportKind = target.value;
+    reportPreview = '';
+    render();
+    return;
+  }
+  if (target.id === 'row-chapter') {
+    rowChapter = target.value;
+    rowLimit = 60;
+    render();
+    return;
+  }
+  const project = activeProject();
+  if (!project) return;
+
+  if (target.dataset.projectField) {
+    setProjectPath(project, target.dataset.projectField, target.value, isCheckbox);
+    touch(project);
+    render();
+    return;
+  }
+  if (target.dataset.rowId && target.dataset.rowField) {
+    const row = project.rows.find((r) => r.id === target.dataset.rowId);
+    if (!row) return;
+    const ok = updateRow(row, target.dataset.rowField, target.value, isCheckbox);
+    if (ok) touch(project);
+    render();
+    return;
+  }
+  if (target.dataset.adjustmentField) {
+    const field = target.dataset.adjustmentField;
+    if (field === 'enabled') {
+      project.adjustment.enabled = isCheckbox;
+    } else if (field === 'postCompletionMethod') {
+      project.adjustment.postCompletionMethod = target.value;
+    } else {
+      const n = Jalali.parseNumberText(target.value);
+      if (n === null) {
+        setFlash('err', 'مقدار تعدیل باید عدد باشد.');
+        render();
+        return;
+      }
+      (project.adjustment as any)[field] = n;
+    }
+    touch(project);
+    render();
+    return;
+  }
+  if (target.dataset.periodIndex !== undefined && target.dataset.periodField) {
+    const index = Number(target.dataset.periodIndex);
+    const period = project.adjustment.periods[index];
+    if (!period) return;
+    const field = target.dataset.periodField;
+    if (field === 'fromDate' || field === 'toDate') {
+      if (target.value !== '' && !Jalali.isValid(target.value)) {
+        setFlash('err', 'تاریخ دوره باید به شکل 1404/01/01 باشد.');
+        render();
+        return;
+      }
+      (period as any)[field] = target.value;
+    } else {
+      const n = Jalali.parseNumberText(target.value);
+      if (n === null) {
+        setFlash('err', 'شاخص و وزن باید عدد باشند.');
+        render();
+        return;
+      }
+      (period as any)[field] = n;
+    }
+    touch(project);
+    render();
+  }
+}
+
+function handleInput(event: Event): void {
+  const target = event.target as HTMLInputElement | null;
+  if (!target) return;
+  if (target.id === 'item-search') {
+    searchQuery = target.value;
+    const box = document.getElementById('search-results');
+    if (box) box.innerHTML = searchResultsHtml();
+    return;
+  }
+  if (target.id === 'row-query') {
+    rowQuery = target.value;
+    rowLimit = 60;
+    // Re-render but keep focus in the search box.
+    render();
+    const input = document.getElementById('row-query') as HTMLInputElement | null;
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+}
+
+function handleKeydown(event: KeyboardEvent): void {
+  const target = event.target as HTMLElement | null;
+  if (event.key === 'Enter' && target?.id === 'new-project-name') {
+    createNewProject();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+async function boot(): Promise<void> {
+  loadStore();
+  await loadData();
+  document.addEventListener('click', handleClick);
+  document.addEventListener('change', handleChange);
+  document.addEventListener('input', handleInput);
+  document.addEventListener('keydown', handleKeydown);
+  render();
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+}
+
+void boot();

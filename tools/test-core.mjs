@@ -1,0 +1,79 @@
+// Regression test for the web calculation core (run: node tools/test-core.mjs from web/).
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  createProject, createSampleProject, chapterTotals, bookletsTotals, statementTotal,
+  baseAmount, decText, validateProject,
+} from '../src/core.ts';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const rows = JSON.parse(fs.readFileSync(path.join(here, '..', 'public/data/rows-1404.abnieh.json'), 'utf8'));
+const items = rows.map((r) => ({
+  code: r[0], title: r[1], unit: r[2], chapter: r[3], group: r[4],
+  rowKind: r[5], pricing: r[6], unitPrice: String(r[7]), appendix: r[8] === 1,
+}));
+
+let failed = 0;
+function check(name, actual, expected) {
+  const ok = String(actual) === String(expected);
+  if (!ok) failed += 1;
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + ' => ' + actual + (ok ? '' : ' (expected ' + expected + ')'));
+}
+
+check('items', items.length, 1565);
+const project = createSampleProject(items);
+const chapters = chapterTotals(project);
+const totals = bookletsTotals(project);
+check('estimate chapters total', decText(totals.chaptersTotal), '216839406070');
+check('estimate chapter 01', decText(chapters.find((c) => c.chapter === '01').final), '27462331900');
+check('estimate chapter 08', decText(chapters.find((c) => c.chapter === '08').final), '10530354000');
+check('estimate chapter 27', decText(chapters.find((c) => c.chapter === '27').final), '10836542000');
+check('estimate chapter 19', decText(chapters.find((c) => c.chapter === '19').final), '31038434050');
+check('estimate grand total', decText(totals.grandTotal), '216839406070');
+check('equipment total', decText(totals.equipmentTotal), '0');
+
+project.section = 'statement';
+const stChapters = chapterTotals(project);
+const stTotals = bookletsTotals(project);
+check('statement chapters total', decText(stTotals.chaptersTotal), '210736675270');
+check('statement row total', decText(statementTotal(project)), '210736675270');
+check('statement grand total', decText(stTotals.grandTotal), '210736675270');
+const ch08 = stChapters.find((c) => c.chapter === '08');
+check('statement chapter 08', decText(ch08.final), '9752769000');
+check('statement chapter 04', decText(stChapters.find((c) => c.chapter === '04').final), '8339725000');
+check('statement chapter 19', decText(stChapters.find((c) => c.chapter === '19').final), '26284496050');
+const ch41 = stChapters.find((c) => c.chapter === '41');
+check('no chapter 41 in statement totals', ch41 === undefined || ch41.final === 0n, 'true');
+const ch99 = chapters.find((c) => c.chapter === '99');
+check('chapter 99 excluded from chapters', ch99 === undefined, 'true');
+
+// minus row sample: 270320 qty 30, price -1,037,000 -> -31,110,000
+const minusRow = project.rows.find((r) => r.code === '270320');
+minusRow.quantity = '30';
+minusRow.unitPrice = '-1037000';
+check('minus row amount', decText(baseAmount(minusRow)), '-31110000');
+
+// rounding & region factor: 1.23456 * 1.1 with roundingStep 3
+const p2 = createProject('t');
+p2.coefficients.roundingStep = '3';
+p2.coefficients.regionFactor = '1.1';
+p2.coefficients.listFactor = '1.23456';
+
+// adjustment sample (ADR-0018): work 100 factor 1.35 + payaKar 200 factor 1.35 * 0.70 = 324
+const p3 = createProject('adj');
+p3.section = 'statement';
+p3.contract.endDate = '1404/12/29';
+p3.adjustment.enabled = true;
+p3.adjustment.baseIndex = '100';
+p3.adjustment.periods = [{ fromDate: '1404/01/01', toDate: '1404/03/31', coefficient: '1', indexValue: '135' }];
+p3.rows = [
+  { id: 'a', code: '080101', title: 'کار', unit: 'مترمکعب', chapter: '08', group: '01', rowKind: 'base', pricing: 'unit', unitPrice: '1', appendix: false, quantity: '100', isPayaKar: false, noAdjustment: false },
+  { id: 'b', code: '410202', title: 'پای کار', unit: 'مترمکعب', chapter: '41', group: '02', rowKind: 'base', pricing: 'unit', unitPrice: '2', appendix: true, quantity: '100', isPayaKar: false, noAdjustment: false },
+];
+check('adjusted statement total', decText(statementTotal(p3)), '324');
+
+// empty project is valid
+check('validate empty', validateProject(createProject('x')), 'null');
+
+process.exit(failed ? 1 : 0);

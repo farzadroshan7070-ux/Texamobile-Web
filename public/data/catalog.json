@@ -1,0 +1,21 @@
+{
+  "packages": [
+    {
+      "packageId": "1404.abnieh",
+      "baseYear": 1404,
+      "branch": "abnieh",
+      "publishStatus": "published",
+      "dataVersion": "1.0.0",
+      "publishedAt": "2026-12-25",
+      "file": "1404.abnieh.json",
+      "source": {
+        "name": "ایمتره (غیررسمی)",
+        "url": "https://imetre.ir/wp-content/uploads/2025/03/11-Abnieh1404.pdf",
+        "license": "منبع غیررسمی — جایگزین؛ صحت داده نهایی با منابع رسمی (mporg.ir / faragamara.ir) است.",
+        "trust": "unofficial"
+      },
+      "attribution": "منبع غیررسمی: imetre.ir (جایگزین) + اکسل ثالث برای پیوست‌ها و الحاقات",
+      "checksum": "fb59dd4ecdc3e444530ef73b9778120653d1fd9db9be3df5d3f221ee78f27b53"
+    }
+  ]
+}
