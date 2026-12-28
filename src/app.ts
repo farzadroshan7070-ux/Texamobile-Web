@@ -1392,9 +1392,7 @@ async function boot(): Promise<void> {
   document.addEventListener('keydown', handleKeydown);
   render();
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    });
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 }
 
