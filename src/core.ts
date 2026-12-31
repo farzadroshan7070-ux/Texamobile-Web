@@ -23,9 +23,18 @@ export interface ItemRow {
   appendix: boolean;
 }
 
+export interface MeasurementSubrow {
+  id: string;
+  count: string; // decimal text; empty = 1
+  length: string; // decimal text; empty = 0
+  width: string; // decimal text; empty = 0
+  height: string; // decimal text; empty = 1
+}
+
 export interface Row extends ItemRow {
   id: string;
   quantity: string; // decimal text
+  subrows?: MeasurementSubrow[]; // dimension table (طول × عرض × ارتفاع); when present, quantity = sum of subrows
   isPayaKar: boolean;
   noAdjustment: boolean;
 }
@@ -270,8 +279,46 @@ export function factorFor(
   return roundTo(mul(value, region), Number.isFinite(digits) ? digits : 0);
 }
 
+/** Decimal text → scaled BigInt; empty or invalid text → 0 (used for dimension cells). */
+function safeDec(text: string | undefined): bigint {
+  if (text === undefined || text === null || String(text).trim() === '') return 0n;
+  try {
+    return dec(text);
+  } catch {
+    return 0n;
+  }
+}
+
+/** One dimension subrow: count × length × width × height (empty count/height = 1, empty length/width = 0). */
+export function subrowAmount(sub: MeasurementSubrow): bigint {
+  const count = safeDec(sub.count) || ONE;
+  const length = safeDec(sub.length);
+  const width = safeDec(sub.width);
+  const height = safeDec(sub.height) || ONE;
+  return mul(mul(mul(count, length), width), height);
+}
+
+export function subrowsTotal(subrows: MeasurementSubrow[]): bigint {
+  return sum(subrows.map(subrowAmount));
+}
+
+export function newSubrow(): MeasurementSubrow {
+  return { id: newId(), count: '1', length: '', width: '', height: '1' };
+}
+
+/** Row quantity: sum of the dimension table when it exists, else the manual quantity. */
+export function rowQuantity(row: Row): bigint {
+  if (row.subrows && row.subrows.length > 0) return subrowsTotal(row.subrows);
+  return safeDec(row.quantity);
+}
+
+/** Keep row.quantity in sync with the dimension table. */
+export function syncRowQuantity(row: Row): void {
+  if (row.subrows && row.subrows.length > 0) row.quantity = decText(subrowsTotal(row.subrows));
+}
+
 export function baseAmount(row: Row): bigint {
-  return mul(dec(row.quantity || '0'), dec(row.unitPrice || '0'));
+  return mul(rowQuantity(row), dec(row.unitPrice || '0'));
 }
 
 /** Row adjustment factor (ADR-0018: payaKar rows use the destination chapter's factor too). */
@@ -614,7 +661,7 @@ export function validateProject(project: Project): string | null {
     let qty: bigint;
     let price: bigint;
     try {
-      qty = dec(row.quantity || '0');
+      qty = rowQuantity(row);
       price = dec(row.unitPrice || '0');
     } catch {
       return `ردیف ${row.code}: مقدار یا بهای واحد نامعتبر است.`;
@@ -715,7 +762,7 @@ export function createProject(name: string): Project {
 /** Build a row from an item of the 1404 bundle. */
 export function rowFromItem(item: ItemRow, index: number, sampleQuantities: boolean): Row {
   const quantity = sampleQuantities ? String(((index % 5) + 1) * 10) : '0';
-  return {
+  const row: Row = {
     id: newId(),
     code: item.code,
     title: item.title,
@@ -730,6 +777,9 @@ export function rowFromItem(item: ItemRow, index: number, sampleQuantities: bool
     isPayaKar: false,
     noAdjustment: false,
   };
+  // New rows start with an empty dimension subrow (طول/عرض/ارتفاع) for the user to fill.
+  if (!sampleQuantities) row.subrows = [newSubrow()];
+  return row;
 }
 
 /** Create the 1404 sample project: all 1565 rows with quantities ((i mod 5) + 1) × 10. */

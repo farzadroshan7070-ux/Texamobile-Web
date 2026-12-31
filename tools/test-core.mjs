@@ -6,6 +6,7 @@ import {
   createProject, createSampleProject, chapterTotals, bookletsTotals, statementTotal,
   statementWorkBase, statementGrandTotal, projectGrandTotal,
   baseAmount, decText, validateProject,
+  newSubrow, subrowAmount, rowQuantity, rowFromItem,
 } from '../src/core.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -77,6 +78,24 @@ check('statement work base before adjustment', decText(statementWorkBase(p3)), '
 check('statement grand total with adjustment', decText(statementGrandTotal(p3)), '324');
 check('project grand total with adjustment', decText(projectGrandTotal(p3)), '324');
 check('estimate grand total unchanged', decText(projectGrandTotal({ ...p3, section: 'estimate' })), '300');
+
+// dimension subrows (ریز متره): count × length × width × height, quantity = sum of subrows
+const emptySub = newSubrow();
+check('empty subrow amount', decText(subrowAmount(emptySub)), '0');
+check('subrow amount 2x5x3x1', decText(subrowAmount({ id: 's', count: '2', length: '5', width: '3', height: '1' })), '30');
+check('subrow amount defaults (empty count/height)', decText(subrowAmount({ id: 's', count: '', length: '4', width: '2.5', height: '' })), '10');
+const dimRow = rowFromItem(items[0], 0, false);
+check('new row has one empty subrow', dimRow.subrows.length, 1);
+check('new row quantity starts at 0', decText(rowQuantity(dimRow)), '0');
+dimRow.subrows[0].length = '5';
+dimRow.subrows[0].width = '3';
+dimRow.subrows.push({ id: 's2', count: '2', length: '2', width: '2', height: '1' });
+const p4 = createProject('dims');
+p4.coefficients.roundingStep = '3';
+p4.rows = [{ ...dimRow, unitPrice: '10' }];
+check('row quantity from subrows', decText(rowQuantity(dimRow)), '23');
+check('base amount from subrows', decText(baseAmount(p4.rows[0])), '230');
+check('sample rows keep plain quantity', rowFromItem(items[0], 0, true).subrows, 'undefined');
 
 // empty project is valid
 check('validate empty', validateProject(createProject('x')), 'null');

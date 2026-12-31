@@ -406,6 +406,9 @@ function projectRowCard(row: Core.Row): string {
   if (!project) return '';
   const base = Core.baseAmount(row);
   const adjusted = Core.adjustedAmount(project, row);
+  const subrows = row.subrows ?? [];
+  const hasSubrows = subrows.length > 0;
+  const qtyText = Core.decText(Core.rowQuantity(row));
   const kindBadge = row.rowKind === 'minus' ? '<span class="badge minus">کسربها</span>' : row.rowKind === 'plus' ? '<span class="badge plus">اضافه‌بها</span>' : '';
   const starBadge = row.pricing === 'star' ? '<span class="badge star">ستاره‌دار</span>' : '';
   const pkBadge = Core.AppendixMatching.isPayaKar(row) ? '<span class="badge payakar">پای کار</span>' : '';
@@ -418,9 +421,16 @@ function projectRowCard(row: Core.Row): string {
     </div>
     <div class="title">${esc(row.title)}</div>
     <div class="inputs">
-      <div><label>مقدار</label><input class="num" inputmode="decimal" data-row-id="${esc(row.id)}" data-row-field="quantity" value="${esc(row.quantity)}" /></div>
+      <div><label>مقدار${hasSubrows ? ' (از جدول ابعاد)' : ''}</label>${
+        hasSubrows
+          ? `<div class="qty-readonly num" style="min-height:38px;display:flex;align-items:center;font-weight:700">${esc(qtyText)}</div>`
+          : `<input class="num" inputmode="decimal" data-row-id="${esc(row.id)}" data-row-field="quantity" value="${esc(row.quantity)}" />`
+      }</div>
       <div><label>بهای واحد (ریال)</label><input class="num" inputmode="decimal" data-row-id="${esc(row.id)}" data-row-field="unitPrice" value="${esc(row.unitPrice)}" /></div>
     </div>
+    ${hasSubrows
+      ? subrowsTable(row, subrows)
+      : `<div style="margin-top:8px;text-align:left"><button class="small" data-action="add-subrow" data-row-id="${esc(row.id)}">افزودن جدول ابعاد (تعداد × طول × عرض × ارتفاع)</button></div>`}
     <div class="foot">
       <label class="check"><input type="checkbox" data-row-id="${esc(row.id)}" data-row-field="isPayaKar" ${row.isPayaKar ? 'checked' : ''} /> پای کار</label>
       <label class="check"><input type="checkbox" data-row-id="${esc(row.id)}" data-row-field="noAdjustment" ${row.noAdjustment ? 'checked' : ''} /> فاقد تعدیل</label>
@@ -428,6 +438,31 @@ function projectRowCard(row: Core.Row): string {
     </div>
     <div style="text-align:left;margin-top:4px"><button class="danger small" data-action="remove-row" data-id="${esc(row.id)}">حذف ردیف</button></div>
   </div>`;
+}
+
+function subrowsTable(row: Core.Row, subrows: Core.MeasurementSubrow[]): string {
+  const body = subrows
+    .map((sub) => {
+      const input = (field: string, value: string, placeholder: string) =>
+        `<input class="num" inputmode="decimal" data-row-id="${esc(row.id)}" data-subrow-id="${esc(sub.id)}" data-subrow-field="${field}" value="${esc(value)}" placeholder="${placeholder}" />`;
+      return `<tr>
+        <td>${input('count', sub.count, '۱')}</td>
+        <td>${input('length', sub.length, '—')}</td>
+        <td>${input('width', sub.width, '—')}</td>
+        <td>${input('height', sub.height, '۱')}</td>
+        <td class="num">${money(Core.subrowAmount(sub))}</td>
+        <td><button class="danger small" data-action="remove-subrow" data-row-id="${esc(row.id)}" data-subrow-id="${esc(sub.id)}">حذف</button></td>
+      </tr>`;
+    })
+    .join('');
+  return `<div class="table-wrap subrows" style="margin-top:8px">
+      <table>
+        <thead><tr><th class="num">تعداد</th><th class="num">طول</th><th class="num">عرض</th><th class="num">ارتفاع</th><th class="num">جمع مقدار</th><th></th></tr></thead>
+        <tbody>${body}</tbody>
+        <tfoot><tr><td colspan="4">جمع مقدار ردیف (${esc(row.unit || 'واحد')})</td><td class="num">${Core.decText(Core.rowQuantity(row))}</td><td></td></tr></tfoot>
+      </table>
+    </div>
+    <div style="margin-top:6px;text-align:left"><button class="small" data-action="add-subrow" data-row-id="${esc(row.id)}">افزودن زیرردیف ابعاد</button></div>`;
 }
 
 function filteredProjectRows(project: Core.Project): Core.Row[] {
@@ -732,7 +767,7 @@ function buildReportHtml(project: Core.Project, kind: string): string {
     const rows = project.rows
       .map((r, index) => `<tr>
         <td>${index + 1}</td><td class="num">${esc(r.code)}</td><td>${esc(r.title)}</td><td>${esc(r.unit)}</td>
-        <td class="num">${esc(r.quantity)}</td><td class="num">${money(Core.dec(r.unitPrice || '0'))}</td><td class="num">${money(Core.baseAmount(r))}</td>
+        <td class="num">${esc(Core.decText(Core.rowQuantity(r)))}</td><td class="num">${money(Core.dec(r.unitPrice || '0'))}</td><td class="num">${money(Core.baseAmount(r))}</td>
       </tr>`)
       .join('');
     parts.push(`<table><thead><tr><th>#</th><th>کد</th><th>شرح</th><th>واحد</th><th>مقدار</th><th>بهای واحد</th><th>مبلغ (ریال)</th></tr></thead><tbody>${rows}</tbody></table>`);
@@ -1224,6 +1259,29 @@ function handleClick(event: Event): void {
     addCustomRow();
     return;
   }
+  if (action === 'add-subrow') {
+    const id = button.dataset.rowId;
+    const row = project.rows.find((r) => r.id === id);
+    if (!row) return;
+    if (!row.subrows) row.subrows = [];
+    row.subrows.push(Core.newSubrow());
+    Core.syncRowQuantity(row);
+    touch(project);
+    setFlash('ok', 'زیرردیف ابعاد اضافه شد. طول، عرض و ارتفاع را پر کن؛ مقدار ردیف خودکار حساب می‌شود.');
+    render();
+    return;
+  }
+  if (action === 'remove-subrow') {
+    const id = button.dataset.rowId;
+    const subId = button.dataset.subrowId;
+    const row = project.rows.find((r) => r.id === id);
+    if (!row || !row.subrows) return;
+    row.subrows = row.subrows.filter((s) => s.id !== subId);
+    Core.syncRowQuantity(row);
+    touch(project);
+    render();
+    return;
+  }
   if (action === 'show-more-rows') {
     rowLimit += 60;
     render();
@@ -1295,6 +1353,30 @@ function handleChange(event: Event): void {
 
   if (target.dataset.projectField) {
     setProjectPath(project, target.dataset.projectField, target.value, isCheckbox);
+    touch(project);
+    render();
+    return;
+  }
+  if (target.dataset.rowId && target.dataset.subrowId && target.dataset.subrowField) {
+    const row = project.rows.find((r) => r.id === target.dataset.rowId);
+    const sub = row?.subrows?.find((s) => s.id === target.dataset.subrowId);
+    if (!row || !sub) return;
+    const field = target.dataset.subrowField as keyof Core.MeasurementSubrow;
+    if (field === 'id') return;
+    const raw = target.value.trim();
+    const n = raw === '' ? '' : Jalali.parseNumberText(raw);
+    if (n === null) {
+      setFlash('err', 'تعداد، طول، عرض و ارتفاع باید عدد باشند.');
+      render();
+      return;
+    }
+    if (n !== '' && Core.dec(n) < 0n) {
+      setFlash('err', 'تعداد، طول، عرض و ارتفاع نباید منفی باشند.');
+      render();
+      return;
+    }
+    (sub as any)[field] = n;
+    Core.syncRowQuantity(row);
     touch(project);
     render();
     return;
