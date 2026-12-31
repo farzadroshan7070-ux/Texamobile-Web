@@ -194,11 +194,13 @@ function rowTitleShort(title: string, max = 110): string {
   return title.length > max ? title.slice(0, max) + '…' : title;
 }
 
-function saveStore(): void {
+function saveStore(): boolean {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
+    return true;
   } catch {
     flash = { kind: 'err', text: 'ذخیره در حافظه مرورگر انجام نشد (حافظه پر است؟).' };
+    return false;
   }
 }
 
@@ -1289,11 +1291,13 @@ function settingsView(): string {
       <p class="muted" style="font-size:13px">همه ${backupCount} پروژه در یک فایل JSON ذخیره می‌شوند. این فایل را در Files یا iCloud نگه دار.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <button class="primary" data-action="export-backup">دانلود فایل پشتیبان (JSON)</button>
+        ${canShareFiles() ? '<button data-action="share-backup">ذخیره فایل در Files (اشتراک‌گذاری)</button>' : ''}
         <label style="display:inline-flex;align-items:center;gap:8px;margin:0;font-size:13px;color:var(--ink)">بازیابی از فایل:
-          <input type="file" id="backup-file" accept="application/json,.json" style="width:auto;font-size:13px" />
+          <input type="file" id="backup-file" accept=".json,application/json,text/plain" style="width:auto;font-size:13px" />
         </label>
       </div>
       <small>بازیابی، پروژه‌های فعلی را با محتوای فایل جایگزین می‌کند.</small>
+      ${canShareFiles() ? '<br /><small>روی iPhone اگر دکمه دانلود فایل را ذخیره نکرد، از دکمه اشتراک‌گذاری استفاده کن و «Save to Files» را بزن.</small>' : ''}
     </div>
 
     <div class="card">
@@ -1417,18 +1421,39 @@ function createNewProject(): void {
   render();
 }
 
+function backupFileName(): string {
+  return `texamobile-backup-${jalaliToday().replace(/\//g, '-')}.json`;
+}
+
+function backupPayload(): string {
+  return JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), store, settings }, null, 2);
+}
+
+/** True when this browser can share a JSON file (iPhone Safari / standalone PWA: save to Files). */
+function canShareFiles(): boolean {
+  try {
+    if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
+    const test = new File(['{}'], 'test.json', { type: 'application/json' });
+    return navigator.canShare({ files: [test] });
+  } catch {
+    return false;
+  }
+}
+
 function exportBackup(): void {
   try {
-    const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), store, settings }, null, 2);
+    const payload = backupPayload();
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `texamobile-backup-${jalaliToday().replace(/\//g, '-')}.json`;
+    a.download = backupFileName();
+    a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    // Keep the blob URL alive long enough for slow phones (iOS) to finish saving.
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
     setFlash('ok', 'فایل پشتیبان ساخته شد. آن را در Files یا iCloud ذخیره کن.');
     render();
   } catch {
@@ -1437,28 +1462,62 @@ function exportBackup(): void {
   }
 }
 
+async function shareBackup(): Promise<void> {
+  try {
+    const file = new File([backupPayload()], backupFileName(), { type: 'application/json' });
+    if (!navigator.canShare || !navigator.canShare({ files: [file] })) {
+      setFlash('err', 'اشتراک‌گذاری فایل در این مرورگر پشتیبانی نمی‌شود. از دکمه دانلود استفاده کن.');
+      render();
+      return;
+    }
+    await navigator.share({ files: [file], title: 'پشتیبان تکسا موبایل' });
+    setFlash('ok', 'فایل پشتیبان آماده شد. آن را در Files یا iCloud ذخیره کن.');
+    render();
+  } catch (err) {
+    if (err && (err as Error).name === 'AbortError') return;
+    setFlash('err', 'ساخت فایل پشتیبان انجام نشد.');
+    render();
+  }
+}
+
 function importBackup(input: HTMLInputElement): void {
   const file = input.files?.[0];
   if (!file) return;
+  // Clear the input so choosing the same file again fires change (after cancel or after a restore).
+  input.value = '';
   const reader = new FileReader();
   reader.onload = () => {
     try {
       const parsed = JSON.parse(String(reader.result ?? ''));
-      const next = normalizeStore(parsed?.store ?? parsed);
       if (!Array.isArray(parsed?.store?.projects) && !Array.isArray(parsed?.projects)) throw new Error('bad file');
+      const next = normalizeStore(parsed?.store ?? parsed);
       if (!window.confirm(`بازیابی ${next.projects.length} پروژه از فایل؟ پروژه‌های فعلی جایگزین می‌شوند.`)) return;
+      const previousStore = store;
+      const previousSettings = settings;
       store = next;
       if (parsed?.settings && typeof parsed.settings.applyPayaKar === 'boolean') {
         settings = { applyPayaKar: parsed.settings.applyPayaKar };
-        saveSettings();
       }
-      saveStore();
+      // Save first: if the browser storage is full, keep the old projects and say so.
+      if (!saveStore()) {
+        store = previousStore;
+        settings = previousSettings;
+        Core.setApplyPayaKar(settings.applyPayaKar);
+        setFlash('err', 'حافظه مرورگر پر است. پشتیبان بازیابی نشد. چند پروژه را حذف کن و دوباره تلاش کن.');
+        render();
+        return;
+      }
+      saveSettings();
       setFlash('ok', `${next.projects.length} پروژه از فایل بازیابی شد.`);
       render();
     } catch {
       setFlash('err', 'فایل پشتیبان معتبر نیست.');
       render();
     }
+  };
+  reader.onerror = () => {
+    setFlash('err', 'خواندن فایل پشتیبان انجام نشد.');
+    render();
   };
   reader.readAsText(file);
 }
@@ -1774,6 +1833,10 @@ function handleClick(event: Event): void {
   }
   if (action === 'export-backup') {
     exportBackup();
+    return;
+  }
+  if (action === 'share-backup') {
+    void shareBackup();
     return;
   }
   if (action === 'load-sample') {
