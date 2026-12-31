@@ -1907,6 +1907,7 @@ function handleChange(event: Event): void {
   const target = event.target as HTMLInputElement | HTMLSelectElement | null;
   if (!target) return;
   const isCheckbox = target instanceof HTMLInputElement && target.type === 'checkbox';
+  const checked = isCheckbox ? (target as HTMLInputElement).checked : false;
 
   if (target.dataset.action === 'switch-project') {
     store.activeId = target.value;
@@ -1915,9 +1916,9 @@ function handleChange(event: Event): void {
     return;
   }
   if (target.id === 'setting-payakar') {
-    settings.applyPayaKar = isCheckbox;
+    settings.applyPayaKar = checked;
     saveSettings();
-    setFlash('ok', isCheckbox ? 'محاسبه مصالح پای کار روشن شد.' : 'محاسبه مصالح پای کار خاموش شد.');
+    setFlash('ok', checked ? 'محاسبه مصالح پای کار روشن شد.' : 'محاسبه مصالح پای کار خاموش شد.');
     render();
     return;
   }
@@ -1926,7 +1927,7 @@ function handleChange(event: Event): void {
     if (!project) return;
     const branch = target.dataset.branch ?? '';
     const set = new Set(projectBranches(project));
-    if (isCheckbox) set.add(branch);
+    if (checked) set.add(branch);
     else set.delete(branch);
     if (set.size === 0) {
       set.add('abnieh');
@@ -1966,7 +1967,7 @@ function handleChange(event: Event): void {
   if (!project) return;
 
   if (target.dataset.projectField) {
-    setProjectPath(project, target.dataset.projectField, target.value, isCheckbox);
+    setProjectPath(project, target.dataset.projectField, target.value, checked);
     touch(project);
     render();
     return;
@@ -1998,7 +1999,7 @@ function handleChange(event: Event): void {
   if (target.dataset.rowId && target.dataset.rowField) {
     const row = project.rows.find((r) => r.id === target.dataset.rowId);
     if (!row) return;
-    const ok = updateRow(row, target.dataset.rowField, target.value, isCheckbox);
+    const ok = updateRow(row, target.dataset.rowField, target.value, checked);
     if (ok) touch(project);
     render();
     return;
@@ -2006,7 +2007,7 @@ function handleChange(event: Event): void {
   if (target.dataset.adjustmentField) {
     const field = target.dataset.adjustmentField;
     if (field === 'enabled') {
-      project.adjustment.enabled = isCheckbox;
+      project.adjustment.enabled = checked;
     } else if (field === 'postCompletionMethod') {
       project.adjustment.postCompletionMethod = target.value;
     } else {
