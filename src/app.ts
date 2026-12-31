@@ -44,7 +44,8 @@ const VIEWS = [
   ['summary', 'خلاصه و برگه مالی'],
   ['statement', 'صورت‌وضعیت'],
   ['reports', 'گزارش‌ها'],
-  ['project', 'پیمان و ضرایب'],
+  ['project', 'فرم پیمان'],
+  ['coefficients', 'ضرایب'],
   ['data', 'داده پایه'],
   ['guide', 'راهنما'],
 ] as const;
@@ -298,19 +299,7 @@ function field(label: string, input: string): string {
 }
 
 function projectView(project: Core.Project): string {
-  const c = project.coefficients;
   const ct = project.contract;
-  const chaptersInUse = Array.from(new Set(project.rows.map((r) => r.chapter))).sort();
-  const chapterFactorRows = chaptersInUse
-    .map((code) => {
-      const value = c.chapterFactors[code] ?? '';
-      return `<tr>
-        <td>${esc(code)} — ${esc(rowTitleShort(chapterTitle(code), 40))}</td>
-        <td class="num"><input class="num" data-project-field="coefficients.chapterFactors.${esc(code)}" value="${esc(value)}" placeholder="خالی = پیش‌فرض" inputmode="decimal" style="width:110px" /></td>
-      </tr>`;
-    })
-    .join('');
-
   return `
     <div class="card">
       <h2>فرم پیمان</h2>
@@ -331,19 +320,50 @@ function projectView(project: Core.Project): string {
         مشمول تعدیل
       </label>
       <small>تاریخ خاتمه برای قاعده «میانگین پس از خاتمه مجاز» در تعدیل استفاده می‌شود (ADR-0016).</small>
-    </div>
+      <div style="margin-top:10px"><button data-action="view" data-view="coefficients">رفتن به ضرایب این پروژه</button></div>
+    </div>`;
+}
 
+// ---------------------------------------------------------------------------
+// View: Coefficients (empty by default; entered by hand for each project)
+// ---------------------------------------------------------------------------
+
+function coefficientsView(project: Core.Project): string {
+  const c = project.coefficients;
+  const allEmpty =
+    [c.listFactor, c.regionFactor, c.payaKarFactor, c.roundingStep, c.overhead, c.logical]
+      .every((v) => !v || String(v).trim() === '');
+  const chapterCodes = new Set<string>();
+  for (const r of project.rows) chapterCodes.add(r.chapter);
+  for (const code of Object.keys(c.chapterFactors)) chapterCodes.add(code);
+  for (const code of Object.keys(project.manualChapterAmounts)) chapterCodes.add(code);
+  const chaptersInUse = Array.from(chapterCodes)
+    .filter((code) => !Core.EquipmentChapter.isEquipment(code))
+    .sort();
+  const chapterFactorRows = chaptersInUse
+    .map((code) => {
+      const value = c.chapterFactors[code] ?? '';
+      return `<tr>
+        <td>${esc(code)} — ${esc(rowTitleShort(chapterTitle(code), 40))}</td>
+        <td class="num"><input class="num" data-project-field="coefficients.chapterFactors.${esc(code)}" value="${esc(value)}" placeholder="خالی" inputmode="decimal" style="width:110px" /></td>
+      </tr>`;
+    })
+    .join('');
+
+  return `
     <div class="card">
-      <h2>ضرایب (CoefficientSet)</h2>
+      <h2>ضرایب پروژه <span class="spacer"></span><span class="badge">${esc(project.name)}</span></h2>
+      <p class="muted" style="font-size:13px">این بخش جدا از فرم پیمان و ریز متره است. همه خانه‌ها خالی شروع می‌شوند و باید برای هر پروژه دستی وارد شوند. ضریب هر پروژه جداگانه ذخیره می‌شود.</p>
+      ${allEmpty ? '<div class="alert note" style="margin-bottom:10px">همه ضرایب خالی است. تا وقتی عددی وارد نشود، ضریب‌ها ۱ و ضریب پای کار در صورت‌وضعیت ۰٫۷۰ و ارقام گرد کردن ۳ در نظر گرفته می‌شود.</div>' : ''}
       <div class="grid cols-3">
-        ${field('ضریب فهرست', `<input class="num" inputmode="decimal" data-project-field="coefficients.listFactor" value="${esc(c.listFactor)}" />`)}
-        ${field('ضریب منطقه (BR-02)', `<input class="num" inputmode="decimal" data-project-field="coefficients.regionFactor" value="${esc(c.regionFactor)}" />`)}
-        ${field('ضریب پای کار (BR-03)', `<input class="num" inputmode="decimal" data-project-field="coefficients.payaKarFactor" value="${esc(c.payaKarFactor)}" />`)}
-        ${field('ارقام اعشار گرد کردن (۰ تا ۱۲)', `<input class="num" inputmode="numeric" data-project-field="coefficients.roundingStep" value="${esc(c.roundingStep)}" />`)}
-        ${field('ضریب بالاسری (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.overhead" value="${esc(c.overhead)}" />`)}
-        ${field('ضریب منطقی (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.logical" value="${esc(c.logical)}" />`)}
+        ${field('ضریب پیشنهادی / فهرست', `<input class="num" inputmode="decimal" data-project-field="coefficients.listFactor" value="${esc(c.listFactor)}" placeholder="دستی وارد کن" />`)}
+        ${field('ضریب منطقه‌ای (BR-02)', `<input class="num" inputmode="decimal" data-project-field="coefficients.regionFactor" value="${esc(c.regionFactor)}" placeholder="دستی وارد کن" />`)}
+        ${field('ضریب بالاسری (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.overhead" value="${esc(c.overhead)}" placeholder="دستی وارد کن" />`)}
+        ${field('ضریب منطقی (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.logical" value="${esc(c.logical)}" placeholder="دستی وارد کن" />`)}
+        ${field('ضریب پای کار (BR-03)', `<input class="num" inputmode="decimal" data-project-field="coefficients.payaKarFactor" value="${esc(c.payaKarFactor)}" placeholder="پیش‌فرض 0.70" />`)}
+        ${field('ارقام اعشار گرد کردن (۰ تا ۱۲)', `<input class="num" inputmode="numeric" data-project-field="coefficients.roundingStep" value="${esc(c.roundingStep)}" placeholder="پیش‌فرض 3" />`)}
       </div>
-      <p class="muted" style="margin-top:8px;font-size:12px">حاصل‌ضرایب هر فصل = (ضریب فصل یا ضریب فهرست) × ضریب منطقه، گردشده تا ارقام اعشار بالا. پای کار فقط در صورت‌وضعیت اعمال می‌شود (ADR-0017).</p>
+      <p class="muted" style="margin-top:8px;font-size:12px">حاصل‌ضرایب هر فصل = (ضریب فصل یا ضریب پیشنهادی/فهرست) × ضریب منطقه‌ای، گردشده تا ارقام اعشار بالا. پای کار فقط در صورت‌وضعیت اعمال می‌شود (ADR-0017).</p>
       <h3 style="margin-top:12px">ضریب هر فصل</h3>
       <div class="table-wrap">
         <table>
@@ -351,7 +371,7 @@ function projectView(project: Core.Project): string {
           <tbody>${chapterFactorRows || '<tr><td colspan="2" class="muted">ردیفی در پروژه نیست.</td></tr>'}</tbody>
         </table>
       </div>
-      <small>خالی گذاشتن = ضریب فهرست. ردیف‌های «ستاره‌دار» و «فاکتوری» پس از اعمال ضرایب و بدون ضریب به جمع فصل اضافه می‌شوند (مثل Core).</small>
+      <small>خالی گذاشتن = ضریب پیشنهادی/فهرست. ردیف‌های «ستاره‌دار» و «فاکتوری» پس از اعمال ضرایب و بدون ضریب به جمع فصل اضافه می‌شوند (مثل Core).</small>
     </div>`;
 }
 
@@ -914,6 +934,7 @@ function guideView(): string {
       <ol style="margin:0;padding-inline-start:18px">
         <li>از تب <strong>خانه و پروژه‌ها</strong> دکمه «بارگذاری پروژه نمونه ۱۴۰۴» را بزن. این کار ۱۵۶۵ ردیف بسته ۱۴۰۴ ابنیه را با جدول ابعاد خالی می‌سازد؛ مقدارها صفر و خالی هستند.</li>
         <li>به تب <strong>ریز متره</strong> برو و در ردیف‌های مورد نیاز پروژه، تعداد، طول، عرض و ارتفاع را پر کن. مقدار هر ردیف خودکار حساب می‌شود.</li>
+        <li>به تب <strong>ضرایب</strong> برو و ضریب‌های این پروژه (پیشنهادی/فهرست، منطقه‌ای، بالاسری و…) را دستی وارد کن. این بخش برای هر پروژه خالی و جدا است.</li>
         <li>به تب <strong>خلاصه و برگه مالی</strong> برو: جمع کل برآورد از مقدارهای همان ردیف‌ها حساب می‌شود. با دکمه «تبدیل بخش به صورت‌وضعیت» ردیف‌های پای کار پیوست ۱ با ضریب ۰٫۷۰ کم می‌شوند (ADR-0017).</li>
         <li>در <strong>ریز متره</strong> دنبال کد ۴۱۰۲۰۲ (ماسه شسته) بگرد؛ در برآورد در فصل ۰۸ با بهای کامل است و در صورت‌وضعیت با ضریب ۰٫۷۰ در ستون «پای کار» فصل ۰۸ می‌آید.</li>
         <li>در <strong>صورت‌وضعیت</strong> تعدیل را روشن کن، شاخص مبنا و شاخص دوره را بده و «ساخت دوره‌های کارکرد» را بزن تا ضریب تعدیل و خطوط تعدیل را ببینی.</li>
@@ -963,8 +984,9 @@ function render(): void {
   else if (activeView === 'statement') body = statementView(project);
   else if (activeView === 'reports') body = reportsView(project);
   else if (activeView === 'project') body = projectView(project);
+  else if (activeView === 'coefficients') body = coefficientsView(project);
 
-  const projectBar = project && ['rows', 'summary', 'statement', 'reports', 'project'].includes(activeView)
+  const projectBar = project && ['rows', 'summary', 'statement', 'reports', 'project', 'coefficients'].includes(activeView)
     ? `<div class="project-bar">
         <select data-action="switch-project" aria-label="انتخاب پروژه">
           ${store.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === store.activeId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
@@ -1214,6 +1236,10 @@ function setProjectPath(project: Core.Project, path: string, rawValue: string, i
   if (path.startsWith('coefficients.')) {
     const rest = path.slice('coefficients.'.length);
     if (rest === 'roundingStep') {
+      if (value === '') {
+        project.coefficients.roundingStep = '';
+        return;
+      }
       const n = Jalali.parseIntegerText(value);
       if (n === null || n < 0 || n > 12) {
         setFlash('err', 'تعداد ارقام اعشار باید عدد صحیح بین ۰ تا ۱۲ باشد.');
@@ -1250,6 +1276,10 @@ function setProjectPath(project: Core.Project, path: string, rawValue: string, i
     }
     const allowed: (keyof Core.Coefficients)[] = ['listFactor', 'overhead', 'logical', 'difficulty', 'tunnelDifficulty', 'payaKarFactor', 'regionFactor'];
     if (allowed.includes(rest as keyof Core.Coefficients)) {
+      if (value === '') {
+        (project.coefficients as any)[rest] = '';
+        return;
+      }
       const n = Jalali.parseNumberText(value);
       if (n === null) {
         setFlash('err', 'ضریب باید عدد باشد.');

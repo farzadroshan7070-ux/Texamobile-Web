@@ -275,8 +275,9 @@ export function factorFor(
   if (c.chapterFactors[chapter] !== undefined && c.chapterFactors[chapter] !== '') value = dec(c.chapterFactors[chapter]);
   if (c.itemTypeFactors[pricing] !== undefined && c.itemTypeFactors[pricing] !== '') value = dec(c.itemTypeFactors[pricing]);
   const region = dec(c.regionFactor || '1');
-  const digits = Number(c.roundingStep || '0');
-  return roundTo(mul(value, region), Number.isFinite(digits) ? digits : 0);
+  // Empty rounding step uses the default 3 decimal places.
+  const digits = Number(c.roundingStep === '' || c.roundingStep == null ? '3' : c.roundingStep);
+  return roundTo(mul(value, region), Number.isFinite(digits) ? digits : 3);
 }
 
 /** Decimal text → scaled BigInt; empty or invalid text → 0 (used for dimension cells). */
@@ -697,17 +698,18 @@ export function newId(): string {
 }
 
 export function defaultCoefficients(): Coefficients {
+  // All coefficients start empty and are entered by hand for each project.
   return {
-    listFactor: '1',
+    listFactor: '',
     chapterFactors: {},
     itemTypeFactors: {},
-    overhead: '1',
-    logical: '1',
-    difficulty: '1',
-    tunnelDifficulty: '1',
-    payaKarFactor: '0.70',
-    regionFactor: '1',
-    roundingStep: '3',
+    overhead: '',
+    logical: '',
+    difficulty: '',
+    tunnelDifficulty: '',
+    payaKarFactor: '',
+    regionFactor: '',
+    roundingStep: '',
   };
 }
 

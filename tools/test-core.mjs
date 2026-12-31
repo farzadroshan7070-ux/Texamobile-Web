@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   createProject, createSampleProject, chapterTotals, bookletsTotals, statementTotal,
   statementWorkBase, statementGrandTotal, projectGrandTotal,
-  baseAmount, decText, validateProject,
+  baseAmount, decText, validateProject, factorFor,
   newSubrow, subrowAmount, rowQuantity, rowFromItem,
 } from '../src/core.ts';
 
@@ -99,6 +99,24 @@ check('sample rows keep plain quantity', rowFromItem(items[0], 0, true).subrows,
 const emptySample = createSampleProject(items);
 check('ui sample project starts empty', decText(rowQuantity(emptySample.rows[0])) + '|' + emptySample.rows[0].quantity + '|' + emptySample.rows[0].subrows.length, '0||1');
 check('ui sample project total is zero', decText(projectGrandTotal(emptySample)), '0');
+
+// coefficients start empty for every new project; calculation falls back to 1 / 0.70 / 3 digits
+const emptyP = createProject('empty coefficients');
+check(
+  'new project coefficients empty',
+  [emptyP.coefficients.listFactor, emptyP.coefficients.regionFactor, emptyP.coefficients.payaKarFactor, emptyP.coefficients.overhead, emptyP.coefficients.logical, emptyP.coefficients.roundingStep].join('|'),
+  '|||||'
+);
+check('empty coefficients factor is 1', decText(factorFor(emptyP.coefficients, '08', 'unit')), '1');
+const p5 = createProject('manual coefficients');
+p5.rows = [{ id: 'c', code: '080101', title: 'کار', unit: 'مترمکعب', chapter: '08', group: '01', rowKind: 'base', pricing: 'unit', unitPrice: '100', appendix: false, quantity: '2', isPayaKar: false, noAdjustment: false }];
+check('empty coefficients keep base amount', decText(chapterTotals(p5)[0].final), '200');
+p5.coefficients.listFactor = '1.25';
+p5.coefficients.regionFactor = '1.1';
+check('manual list and region factor applied', decText(chapterTotals(p5)[0].final), '275');
+p5.coefficients.listFactor = '';
+p5.coefficients.regionFactor = '';
+check('clearing coefficients returns to 1', decText(chapterTotals(p5)[0].final), '200');
 
 // empty project is valid
 check('validate empty', validateProject(createProject('x')), 'null');
