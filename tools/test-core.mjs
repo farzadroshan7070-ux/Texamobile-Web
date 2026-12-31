@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createProject, createSampleProject, chapterTotals, bookletsTotals, statementTotal,
+  statementWorkBase, statementGrandTotal, projectGrandTotal,
   baseAmount, decText, validateProject,
 } from '../src/core.ts';
 
@@ -72,6 +73,10 @@ p3.rows = [
   { id: 'b', code: '410202', title: 'پای کار', unit: 'مترمکعب', chapter: '41', group: '02', rowKind: 'base', pricing: 'unit', unitPrice: '2', appendix: true, quantity: '100', isPayaKar: false, noAdjustment: false },
 ];
 check('adjusted statement total', decText(statementTotal(p3)), '324');
+check('statement work base before adjustment', decText(statementWorkBase(p3)), '240');
+check('statement grand total with adjustment', decText(statementGrandTotal(p3)), '324');
+check('project grand total with adjustment', decText(projectGrandTotal(p3)), '324');
+check('estimate grand total unchanged', decText(projectGrandTotal({ ...p3, section: 'estimate' })), '300');
 
 // empty project is valid
 check('validate empty', validateProject(createProject('x')), 'null');

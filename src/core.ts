@@ -564,7 +564,7 @@ export function bookletsTotals(project: Project): BookletTotals {
 }
 
 /** Net manual adjustment lines (deductions − additions per AdjustmentInput.netAdditions − netDeductions). */
-function adjustmentNet(project: Project): bigint {
+export function adjustmentNet(project: Project): bigint {
   const adj = project.adjustment as Adjustment & {
     lines?: { amount: string; isDeduction: boolean }[];
   };
@@ -580,6 +580,32 @@ function adjustmentNet(project: Project): bigint {
 /** Sum of rows' statement amounts (StatementVersion.total(payaKarFactor:) with ADR-0018 adjustment). */
 export function statementTotal(project: Project): bigint {
   return sum(project.rows.map((r) => statementAmount(project, r)));
+}
+
+/** Statement total before adjustment is applied (the base that adjustment lines split, BR-22). */
+export function statementWorkBase(project: Project): bigint {
+  const base: Project = {
+    ...project,
+    section: 'statement',
+    adjustment: { ...project.adjustment, enabled: false },
+  };
+  return statementTotal(base);
+}
+
+/** Statement grand total: adjusted chapter rows + equipment chapters + manual adjustment lines. */
+export function statementGrandTotal(project: Project): bigint {
+  const st: Project = { ...project, section: 'statement' };
+  const totals = bookletsTotals(st);
+  const chaptersPart = sum(
+    project.rows.filter((r) => !EquipmentChapter.isEquipment(r.chapter)).map((r) => statementAmount(st, r))
+  );
+  return chaptersPart + totals.equipmentTotal + totals.adjustmentNet;
+}
+
+/** Grand total for cards and reports: adjusted statement total when adjustment is on, else booklets grand total. */
+export function projectGrandTotal(project: Project): bigint {
+  if (project.section === 'statement' && project.adjustment.enabled) return statementGrandTotal(project);
+  return bookletsTotals(project).grandTotal;
 }
 
 /** Validate project rows (EstimateCalculator.validate) — returns error message or null. */

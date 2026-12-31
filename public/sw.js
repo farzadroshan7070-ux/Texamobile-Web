@@ -1,5 +1,5 @@
 // Service worker for TexaMobile web test app: precache the shell and data, offline-first.
-const VERSION = 'texamobile-web-v1';
+const VERSION = 'texamobile-web-v2';
 const PRECACHE = [
   './',
   './index.html',
@@ -32,6 +32,21 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Network first so new releases arrive; fall back to the cache when offline.
+function networkFirst(request, cacheKey) {
+  return fetch(request)
+    .then((response) => {
+      if (response && response.ok) {
+        const copy = response.clone();
+        caches.open(VERSION).then((cache) => cache.put(cacheKey || request, copy));
+      }
+      return response;
+    })
+    .catch(() =>
+      caches.match(cacheKey || request).then((cached) => cached || caches.match(request))
+    );
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
@@ -39,30 +54,15 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(VERSION).then((cache) => cache.put(new URL('./index.html', self.registration.scope).toString(), copy));
-          return response;
-        })
-        .catch(() =>
-          caches.match(new URL('./index.html', self.registration.scope).toString()).then((r) => r || caches.match(request))
-        )
-    );
+    const indexUrl = new URL('./index.html', self.registration.scope).toString();
+    event.respondWith(networkFirst(request, indexUrl).then((r) => r || caches.match(request)));
     return;
   }
 
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (response && response.ok) {
-          const copy = response.clone();
-          caches.open(VERSION).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      });
+    networkFirst(request).then((response) => {
+      if (response) return response;
+      return new Response('', { status: 504, statusText: 'Offline' });
     })
   );
 });

@@ -250,7 +250,7 @@ function projectCard(project: Core.Project): string {
       <div style="display:flex;gap:8px;align-items:start">
         <div style="flex:1;min-width:0">
           <h3>${esc(project.name)} ${active ? '<span class="badge">فعال</span>' : ''}</h3>
-          <small>${esc(sectionLabel(project.section))} · ${project.rows.length} ردیف · جمع کل: <span class="num">${money(totals.grandTotal)}</span> ریال</small>
+          <small>${esc(sectionLabel(project.section))} · ${project.rows.length} ردیف · جمع کل: <span class="num">${money(Core.projectGrandTotal(project))}</span> ریال</small>
         </div>
       </div>
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
@@ -309,8 +309,6 @@ function projectView(project: Core.Project): string {
       </tr>`;
     })
     .join('');
-  const typeRow = (key: 'star' | 'factorial', label: string) => `
-    <tr><td>${label}</td><td class="num"><input class="num" data-project-field="coefficients.itemTypeFactors.${key}" value="${esc(c.itemTypeFactors[key] ?? '')}" placeholder="خالی = ۱" inputmode="decimal" style="width:110px" /></td></tr>`;
 
   return `
     <div class="card">
@@ -352,16 +350,7 @@ function projectView(project: Core.Project): string {
           <tbody>${chapterFactorRows || '<tr><td colspan="2" class="muted">ردیفی در پروژه نیست.</td></tr>'}</tbody>
         </table>
       </div>
-      <small>خالی گذاشتن = ضریب فهرست. ضریب «ستاره‌دار» و «فاکتوری» پس از اعمال ضرایب و بدون ضریب به جمع فصل اضافه می‌شوند (مثل Core).</small>
-      <div class="table-wrap" style="margin-top:8px">
-        <table>
-          <thead><tr><th>نوع آیتم</th><th class="num">ضریب</th></tr></thead>
-          <tbody>
-            <tr><td>ضریب ستاره‌دار (در هسته: بدون ضریب)</td><td class="num"><input class="num" inputmode="decimal" data-project-field="coefficients.itemTypeFactors.star" value="${esc(c.itemTypeFactors.star ?? '')}" placeholder="خالی = ۱" style="width:110px" /></td></tr>
-            <tr><td>ضریب فاکتوری (در هسته: بدون ضریب)</td><td class="num"><input class="num" inputmode="decimal" data-project-field="coefficients.itemTypeFactors.factorial" value="${esc(c.itemTypeFactors.factorial ?? '')}" placeholder="خالی = ۱" style="width:110px" /></td></tr>
-          </tbody>
-        </table>
-      </div>
+      <small>خالی گذاشتن = ضریب فهرست. ردیف‌های «ستاره‌دار» و «فاکتوری» پس از اعمال ضرایب و بدون ضریب به جمع فصل اضافه می‌شوند (مثل Core).</small>
     </div>`;
 }
 
@@ -441,17 +430,29 @@ function projectRowCard(row: Core.Row): string {
   </div>`;
 }
 
-function rowsView(project: Core.Project): string {
+function filteredProjectRows(project: Core.Project): Core.Row[] {
   const q = rowQuery.trim().toLowerCase();
   const qDigits = Jalali.normalizeDigits(rowQuery).replace(/[^0-9]/g, '');
-  const chaptersInUse = Array.from(new Set(project.rows.map((r) => r.chapter))).sort();
-  const filtered = project.rows.filter((r) => {
+  return project.rows.filter((r) => {
     if (rowChapter && r.chapter !== rowChapter) return false;
     if (!q) return true;
     if (qDigits && r.code.includes(qDigits)) return true;
     return r.title.toLowerCase().includes(q) || r.code.includes(q);
   });
+}
+
+function projectRowsListHtml(project: Core.Project): string {
+  const filtered = filteredProjectRows(project);
   const shown = filtered.slice(0, rowLimit);
+  return `${shown.map(projectRowCard).join('')}${
+    filtered.length > shown.length
+      ? `<div style="text-align:center"><button data-action="show-more-rows">نمایش ${Math.min(60, filtered.length - shown.length)} ردیف بیشتر (از ${filtered.length})</button></div>`
+      : ''
+  }`;
+}
+
+function rowsView(project: Core.Project): string {
+  const chaptersInUse = Array.from(new Set(project.rows.map((r) => r.chapter))).sort();
   const baseTotal = Core.sum(project.rows.map((r) => Core.baseAmount(r)));
   const resultsHtml = searchResultsHtml();
   return `
@@ -468,8 +469,7 @@ function rowsView(project: Core.Project): string {
         <div>${field('جستجو در ردیف‌های پروژه', `<input id="row-query" value="${esc(rowQuery)}" placeholder="کد یا شرح" autocomplete="off" />`)}</div>
       </div>
       ${project.rows.length === 0 ? '<p class="muted">هنوز ردیفی نداری. از جستجوی بالا ردیف اضافه کن، یا از «خانه» پروژه نمونه ۱۴۰۴ را بارگذاری کن.</p>' : ''}
-      <div style="margin-top:10px">${shown.map(projectRowCard).join('')}</div>
-      ${filtered.length > shown.length ? `<div style="text-align:center"><button data-action="show-more-rows">نمایش ${Math.min(60, filtered.length - shown.length)} ردیف بیشتر (از ${filtered.length})</button></div>` : ''}
+      <div id="row-list" style="margin-top:10px">${projectRowsListHtml(project)}</div>
     </div>
 
     <div class="card">
@@ -536,22 +536,24 @@ function totalsSummaryHtml(project: Core.Project): string {
   const payaKarFactor = Core.dec(st.coefficients.payaKarFactor || '0.70');
   const payaKarAmount = Core.mul(payaKarBase, payaKarFactor);
   const chaptersTotal = Core.sum(chapters.map((c) => c.final));
+  const adjOn = project.adjustment.enabled;
+  const grand = Core.projectGrandTotal(project);
 
   return `
     <div class="total-line"><span>جمع فصل‌ها (${chapters.length} فصل)</span><span class="num">${money(chaptersTotal)}</span></div>
     <div class="total-line"><span>تجهیز و برچیدن (فصل ۴۲/۹۹، جدا از جمع فصل‌ها)</span><span class="num">${money(totals.equipmentTotal)}</span></div>
     <div class="total-line"><span>تعدیل خالص (خطوط دستی)</span><span class="num">${money(totals.adjustmentNet)}</span></div>
-    <div class="total-line grand"><span>${isStatement ? 'جمع صورت‌وضعیت با پای کار' : 'جمع کل ' + sectionLabel(project.section)}</span><span class="num">${money(totals.grandTotal)}</span></div>
+    <div class="total-line grand"><span>${isStatement ? 'جمع صورت‌وضعیت با پای کار' : 'جمع کل ' + sectionLabel(project.section)}</span><span class="num">${money(isStatement ? grand : totals.grandTotal)}</span></div>
     ${!isStatement
       ? `<div class="alert note" style="margin-top:10px">ردیف پای کار در برآورد با بهای کامل حساب می‌شود؛ پای کار فقط در صورت‌وضعیت اعمال می‌شود (ADR-0017).</div>`
       : `<div class="total-line" style="margin-top:8px"><span>جمع کارکرد برگه مالی (با تعدیل، بدون کاهش پای کار)</span><span class="num">${money(workTotal)}</span></div>
          <div class="total-line"><span>مبلغ پای کار (ضریب ${factorText(payaKarFactor)})</span><span class="num">${money(payaKarAmount)}</span></div>
-         <div class="total-line grand"><span>جمع برگه مالی با پای کار</span><span class="num">${money(chaptersTotal + totals.equipmentTotal)}</span></div>`}
+         <div class="total-line grand"><span>جمع برگه مالی با پای کار</span><span class="num">${money(grand)}</span></div>
+         ${adjOn ? '<div class="alert note" style="margin-top:8px">جدول فصل‌ها بدون تعدیل است؛ جمع تعدیل‌دار در برگه مالی آمده (ضریب تعدیل فعال است).</div>' : ''}`}
   `;
 }
 
 function summaryView(project: Core.Project): string {
-  const totals = Core.bookletsTotals(project);
   const isStatement = project.section === 'statement';
   return `
     <div class="card">
@@ -572,7 +574,7 @@ function summaryView(project: Core.Project): string {
       <p class="muted" style="font-size:13px">اگر پروژه «نمونه ۱۴۰۴» با مقدارهای پیش‌فرض و ضرایب پیش‌فرض باشد:</p>
       <div class="total-line"><span>جمع کل برآورد (بخش برآورد)</span><span class="num">216,839,406,070</span></div>
       <div class="total-line"><span>جمع صورت‌وضعیت با پای کار ۷۰٪</span><span class="num">210,736,675,270</span></div>
-      <small>مقدار مورد انتظار: ${money(totals.grandTotal)} در بخش فعلی (${esc(sectionLabel(project.section))}).</small>
+      <small>مقدار مورد انتظار: ${money(Core.projectGrandTotal(project))} در بخش فعلی (${esc(sectionLabel(project.section))}).</small>
     </div>`;
 }
 
@@ -590,7 +592,8 @@ function statementView(project: Core.Project): string {
   const payaKarBase = Core.sum(project.rows.filter((r) => Core.AppendixMatching.isPayaKar(r)).map((r) => Core.adjustedAmount(st, r)));
   const payaKarFactor = Core.dec(st.coefficients.payaKarFactor || '0.70');
   const payaKarAmount = Core.mul(payaKarBase, payaKarFactor);
-  const lines = adj.enabled ? Core.periodLines(total, adj, endDate) : [];
+  const workBase = adj.enabled ? Core.statementWorkBase(project) : total;
+  const lines = adj.enabled ? Core.periodLines(workBase, adj, endDate) : [];
 
   const periodRows = adj.periods
     .map((p, index) => {
@@ -626,6 +629,7 @@ function statementView(project: Core.Project): string {
       <div class="total-line"><span>ردیف‌های پای کار با ضریب ${factorText(payaKarFactor)}</span><span class="num">${money(payaKarAmount)}</span></div>
       <div class="total-line grand"><span>جمع صورت‌وضعیت</span><span class="num">${money(total)}</span></div>
       <div class="total-line"><span>ضریب تعدیل فعلی</span><span class="num">${factorText(factor)}</span></div>
+      ${adj.enabled ? `<div class="total-line"><span>جمع تعدیل (مابه‌التفاوت × ضریب)</span><span class="num">${money(total - workBase)}</span></div>` : ''}
       ${!adj.enabled ? '<div class="alert note" style="margin-top:8px">تعدیل خاموش است؛ ضریب تعدیل هر ردیف ۱ است.</div>' : ''}
       <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
         <button class="primary" data-action="make-statement">تهیه صورت‌وضعیت از ${money(total)}</button>
@@ -661,7 +665,7 @@ function statementView(project: Core.Project): string {
       <div style="margin-top:8px"><button data-action="add-period">افزودن دوره دستی</button></div>
       <small>وزن = سهم روزهای کارکرد دوره از کل روزهای بازه؛ اگر تاریخ دوره‌ها خالی/نامعتبر باشد وزن از فیلد «وزن» می‌آید (ADR-0016).</small>
       ${lines.length > 0
-        ? `<h3 style="margin-top:14px">خطوط تعدیل (مابه‌التفاوت × سهم دوره × ضریب)</h3>
+        ? `<h3 style="margin-top:14px">خطوط تعدیل (مبنای کارکرد × سهم دوره × ضریب)</h3>
            <div class="table-wrap"><table>
              <thead><tr><th>دوره</th><th class="num">روز</th><th class="num">سهم</th><th class="num">شاخص مؤثر</th><th class="num">ضریب</th><th class="num">مبلغ کارکرد</th><th class="num">مبلغ تعدیل</th></tr></thead>
              <tbody>${lineRows}</tbody>
@@ -700,9 +704,8 @@ function buildReportHtml(project: Core.Project, kind: string): string {
     if (kind === 'statement') {
       parts.push('<h2>خلاصه صورت‌وضعیت</h2>');
       parts.push(chaptersTable(stProject));
-      const totals = Core.bookletsTotals(stProject);
       parts.push(`<div class="total-line"><span>جمع کارکرد (با تعدیل، قبل از کاهش پای کار)</span><span class="num">${money(Core.sum(stProject.rows.map((r) => Core.adjustedAmount(stProject, r))))}</span></div>`);
-      parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت با پای کار</span><span class="num">${money(totals.grandTotal)}</span></div>`);
+      parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت با پای کار</span><span class="num">${money(Core.projectGrandTotal(stProject))}</span></div>`);
       if (project.adjustment.enabled) {
         parts.push(`<p>ضریب تعدیل: ${factorText(Core.adjustmentFactor(project.adjustment, project.contract.endDate))}</p>`);
       }
@@ -713,14 +716,13 @@ function buildReportHtml(project: Core.Project, kind: string): string {
       parts.push(`<div class="total-line"><span>جمع فصل‌ها</span><span class="num">${money(Core.sum(Core.chapterTotals(project).map((c) => c.final)))}</span></div>`);
       parts.push(`<div class="total-line"><span>تجهیز و برچیدن</span><span class="num">${money(totals.equipmentTotal)}</span></div>`);
       parts.push(`<div class="total-line"><span>تعدیل خالص</span><span class="num">${money(totals.adjustmentNet)}</span></div>`);
-      parts.push(`<div class="total-line"><strong>جمع کل</strong><span class="num"><strong>${money(totals.grandTotal)}</strong></span></div>`);
+      parts.push(`<div class="total-line"><strong>جمع کل</strong><span class="num"><strong>${money(Core.projectGrandTotal(project))}</strong></span></div>`);
     }
   }
   if (kind === 'statement' || kind === 'full') {
-    const totalsSt = Core.bookletsTotals(stProject);
     parts.push('<h2>صورت‌وضعیت (با پای کار)</h2>');
     parts.push(chaptersTable(stProject));
-    parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت با پای کار</span><span class="num">${money(totalsSt.grandTotal)}</span></div>`);
+    parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت با پای کار</span><span class="num">${money(Core.projectGrandTotal(stProject))}</span></div>`);
     if (project.adjustment.enabled) {
       parts.push(`<p>ضریب تعدیل: ${factorText(Core.adjustmentFactor(project.adjustment, project.contract.endDate))}</p>`);
     }
@@ -1362,13 +1364,9 @@ function handleInput(event: Event): void {
   if (target.id === 'row-query') {
     rowQuery = target.value;
     rowLimit = 60;
-    // Re-render but keep focus in the search box.
-    render();
-    const input = document.getElementById('row-query') as HTMLInputElement | null;
-    if (input) {
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
-    }
+    const project = activeProject();
+    const list = document.getElementById('row-list');
+    if (project && list) list.innerHTML = projectRowsListHtml(project);
   }
 }
 

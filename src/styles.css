@@ -92,6 +92,7 @@ button, .btn {
   font-family: inherit; font-size: 14px; cursor: pointer;
   border: 1px solid var(--line); background: #fff; color: var(--ink);
   padding: 8px 13px; border-radius: 10px; min-height: 38px;
+  touch-action: manipulation;
 }
 button.primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
 button.hero-btn { background: #fff; border-color: #fff; color: var(--brand-dark); font-weight: 700; }
@@ -100,10 +101,13 @@ button.small { padding: 4px 9px; min-height: 30px; font-size: 12px; border-radiu
 button:disabled { opacity: .5; cursor: default; }
 
 input, select, textarea {
-  font-family: inherit; font-size: 14px; color: var(--ink);
+  /* 16px stops iOS Safari from zooming in when a field gets focus. */
+  font-family: inherit; font-size: 16px; color: var(--ink);
   border: 1px solid var(--line); border-radius: 9px; padding: 7px 9px;
-  background: #fff; min-height: 36px; width: 100%;
+  background: #fff; min-height: 38px; width: 100%;
+  touch-action: manipulation;
 }
+input.num, select.num { font-size: 16px; }
 input[type="checkbox"] { width: auto; min-height: 0; transform: scale(1.25); accent-color: var(--brand); }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
 label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 2px; }
