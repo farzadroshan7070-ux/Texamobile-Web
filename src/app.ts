@@ -4,6 +4,7 @@ import * as Jalali from './jalali.ts';
 const STORE_KEY = 'texamobile-web-v1';
 const ROWS_KEY = 'texamobile-web-rows-v2';
 const PKG_KEY = 'texamobile-web-pkgs-v2';
+const SETTINGS_KEY = 'texamobile-web-settings-v1';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -45,30 +46,33 @@ let itemCodeQuery = '';
 let rowLimit = 60;
 let reportKind = 'full';
 let reportPreview = '';
+let settings: { applyPayaKar: boolean } = { applyPayaKar: false };
 
 const VIEWS = [
-  ['home', 'خانه و پروژه‌ها'],
-  ['project', 'فرم پیمان'],
+  ['home', 'خانه'],
+  ['projects', 'پروژه‌ها'],
+  ['contract', 'فرم پیمان'],
   ['rows', 'ریز متره'],
-  ['summary', 'خلاصه و برگه مالی'],
+  ['summary', 'خلاصه متره'],
+  ['financial', 'برگه مالی'],
   ['statement', 'صورت‌وضعیت'],
-  ['reports', 'گزارش‌ها'],
-  ['coefficients', 'ضرایب'],
-  ['data', 'داده پایه'],
-  ['guide', 'راهنما'],
+  ['adjustment', 'تعدیل'],
+  ['reports', 'گزارش‌ها و خروجی'],
+  ['settings', 'پشتیبان‌گیری و تنظیمات'],
 ] as const;
 
-// Simple line icons for the tab bar (24x24, stroke = currentColor).
+// Simple line icons (24x24, stroke = currentColor).
 const TAB_ICONS: Record<string, string> = {
   home: '<path d="M3 11 12 3.5 21 11"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/>',
-  project: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h6"/>',
+  projects: '<path d="M3 7h6l2 2h10v10H3z"/><path d="M3 7V5h6l2 2"/>',
+  contract: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h6"/>',
   rows: '<path d="M3 16.5 16.5 3 21 7.5 7.5 21z"/><path d="M7 12.5l2 2M10 9.5l2 2M13 6.5l2 2"/>',
   summary: '<path d="M17.5 5H7l6 7-6 7h10.5"/>',
+  financial: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h4"/>',
   statement: '<path d="M6 3h12v18H6z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+  adjustment: '<path d="M4 18 10 11l4 3 6-8"/><path d="M15 6h5v5"/>',
   reports: '<rect x="8" y="3" width="11" height="14" rx="1.5"/><path d="M5 7v12.5h11"/><path d="M11 8h5M11 12h5"/>',
-  coefficients: '<path d="M5 19 19 5"/><circle cx="7.5" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/>',
-  data: '<ellipse cx="12" cy="5.5" rx="7" ry="2.5"/><path d="M5 5.5v13c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-13"/><path d="M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/>',
-  guide: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
 };
 
 function tabIcon(key: string): string {
@@ -129,6 +133,27 @@ function chapterTitle(code: string): string {
 
 function branchLabel(branch: string): string {
   return BRANCHES.find((b) => b.id === branch)?.label ?? branch;
+}
+
+/** Short Persian name for a branch (used in data rows). */
+function branchName(branch: string): string {
+  return BRANCHES.find((b) => b.id === branch)?.label.replace('فهرست بهای ', '') ?? branch;
+}
+
+function chapterBranch(chapter: string): string {
+  if (chapter.startsWith('M')) return 'mechanic';
+  if (chapter.startsWith('E')) return 'barghi';
+  return 'abnieh';
+}
+
+function payaKarOn(): boolean {
+  return settings.applyPayaKar;
+}
+
+function trustLabel(trust: string): string {
+  if (trust === 'unofficial') return 'غیررسمی';
+  if (trust === 'official') return 'رسمی';
+  return trust || 'غیررسمی';
 }
 
 function branchOfRow(row: Core.Row): string {
@@ -292,22 +317,47 @@ async function loadData(): Promise<void> {
   }
 }
 
+function normalizeStore(parsed: any): Store {
+  const projects: Core.Project[] = Array.isArray(parsed?.projects) ? parsed.projects : [];
+  projects.forEach((p) => {
+    p.coefficients = { ...Core.defaultCoefficients(), ...(p.coefficients ?? {}) };
+    p.adjustment = { ...Core.defaultAdjustment(), ...(p.adjustment ?? {}) };
+    p.contract = { ...Core.defaultContract(), ...(p.contract ?? {}) };
+    p.manualChapterAmounts = p.manualChapterAmounts ?? {};
+    p.appendixChapterOverrides = p.appendixChapterOverrides ?? {};
+    p.branches = p.branches ?? ['abnieh', 'mechanic', 'barghi'];
+    p.statementVersions = p.statementVersions ?? [];
+  });
+  const activeId = parsed?.activeId ?? null;
+  return { projects, activeId: projects.some((p) => p.id === activeId) ? activeId : null };
+}
+
+function loadSettings(): void {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      settings = { applyPayaKar: Boolean(parsed?.applyPayaKar) };
+    }
+  } catch {
+    settings = { applyPayaKar: false };
+  }
+  Core.setApplyPayaKar(settings.applyPayaKar);
+}
+
+function saveSettings(): void {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    /* ignore quota */
+  }
+  Core.setApplyPayaKar(settings.applyPayaKar);
+}
+
 function loadStore(): void {
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.projects)) {
-        store = { projects: parsed.projects, activeId: parsed.activeId ?? null };
-        store.projects.forEach((p) => {
-          p.coefficients = { ...Core.defaultCoefficients(), ...(p.coefficients ?? {}) };
-          p.adjustment = { ...Core.defaultAdjustment(), ...(p.adjustment ?? {}) };
-          p.contract = { ...Core.defaultContract(), ...(p.contract ?? {}) };
-          p.manualChapterAmounts = p.manualChapterAmounts ?? {};
-          p.appendixChapterOverrides = p.appendixChapterOverrides ?? {};
-        });
-      }
-    }
+    if (raw) store = normalizeStore(JSON.parse(raw));
   } catch {
     store = { projects: [], activeId: null };
   }
@@ -341,26 +391,74 @@ function homeView(): string {
   const hasSample = store.projects.some((p) => p.sampleQuantities);
   return `
     <div class="card hero">
-      <h1>تکسا موبایل — نسخه وب آزمایشی</h1>
-      <p>متره، برآورد و صورت‌وضعیت با فهرست‌های ۱۴۰۴: ابنیه، تأسیسات مکانیکی و تأسیسات برقی (${allItemsCount() || 4199} ردیف). بدون نصب، بدون Apple ID، بدون VPN. مناسب تست سریع در Safari.</p>
+      <h1>تکسا موبایل</h1>
+      <p>متره، برآورد، صورت‌وضعیت و تعدیل با فهرست‌های ۱۴۰۴: ابنیه، تأسیسات مکانیکی و تأسیسات برقی (${allItemsCount() || 4199} ردیف). بدون نصب و بدون اپل‌آی‌دی.</p>
       <div class="row">
+        <button class="hero-btn" data-action="view" data-view="projects">پروژه جدید</button>
         <button class="hero-btn" data-action="load-sample">${hasSample ? 'ساخت دوباره پروژه نمونه ۱۴۰۴' : 'بارگذاری پروژه نمونه ۱۴۰۴'}</button>
-        <button class="hero-btn" data-action="view" data-view="guide">راهنمای تست</button>
       </div>
-    </div>
-
-    <div class="card">
-      <h2>پروژه جدید</h2>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <input id="new-project-name" placeholder="نام پروژه (مثلاً پروژه ساختمان الف)" style="flex:1 1 200px" />
-        <button class="primary" data-action="create-project">ساخت پروژه</button>
-      </div>
-      <small>پروژه‌ها در حافظه مرورگر (localStorage) ذخیره می‌شوند و با بستن Safari پاک نمی‌شوند.</small>
     </div>
 
     <div class="card">
       <h2>پروژه‌ها <span class="spacer"></span> <small>${store.projects.length} پروژه</small></h2>
-      ${store.projects.length === 0 ? '<p class="muted">هنوز پروژه‌ای نساخته‌ای. دکمه «بارگذاری پروژه نمونه ۱۴۰۴» را بزن.</p>' : store.projects.map(projectCard).join('')}
+      ${store.projects.length === 0 ? '<p class="muted">هنوز پروژه‌ای نساخته‌ای. دکمه «پروژه جدید» را بزن یا پروژه نمونه ۱۴۰۴ را بارگذاری کن.</p>' : store.projects.map(projectCard).join('')}
+    </div>
+
+    <div class="card">
+      <h2>راهنمای کوتاه (۴ مرحله)</h2>
+      <ol style="margin:0;padding-inline-start:18px">
+        <li><strong>پروژه بساز:</strong> از «پروژه‌ها» نام و رشته‌ها را بده، یا پروژه نمونه ۱۴۰۴ را بارگذاری کن.</li>
+        <li><strong>ریز متره:</strong> از «ریز متره» رشته را انتخاب کن، کد آیتم را جستجو کن و ردیف را اضافه کن. بعد تعداد، طول، عرض و ارتفاع را پر کن.</li>
+        <li><strong>خلاصه و برگه مالی:</strong> جمع فصل‌ها و جمع کل را ببین. در «فرم پیمان» ضرایب را وارد کن.</li>
+        <li><strong>صورت‌وضعیت و تعدیل:</strong> در «صورت‌وضعیت» نسخه ذخیره کن و در «تعدیل» دوره‌های کارکرد را بساز.</li>
+      </ol>
+      <p class="muted" style="font-size:12px;margin-top:8px">محاسبه مصالح پای کار به‌صورت پیش‌فرض غیرفعال است تا از خطا جلوگیری شود. برای فعال‌سازی مطابق تکسا به تنظیمات بروید.</p>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Projects
+// ---------------------------------------------------------------------------
+
+function projectBranches(project: Core.Project): string[] {
+  return project.branches && project.branches.length > 0 ? project.branches : ['abnieh', 'mechanic', 'barghi'];
+}
+
+function projectsView(): string {
+  const cards = store.projects
+    .map((project) => {
+      const active = project.id === store.activeId;
+      const branches = projectBranches(project);
+      const branchChecks = BRANCHES.map((b) => `<label class="check" style="display:inline-flex;align-items:center;gap:5px;margin-inline-end:10px;color:var(--ink);font-size:12px"><input type="checkbox" data-branch-toggle data-id="${esc(project.id)}" data-branch="${b.id}" ${branches.includes(b.id) ? 'checked' : ''} /> ${esc(branchName(b.id))}</label>`).join('');
+      const total = Core.projectGrandTotal(project);
+      return `
+      <div class="card" style="${active ? 'border-color:#0f766e;box-shadow:0 0 0 2px #cdeae6' : ''}">
+        <h3>${esc(project.name)} ${active ? '<span class="badge">فعال</span>' : ''}</h3>
+        <small>سال پایه ${project.baseYear} · ${project.rows.length} ردیف · جمع کل: <span class="num">${money(total)}</span> ریال</small>
+        <div style="margin-top:8px"><small>رشته‌های این پروژه:</small><br />${branchChecks}</div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+          <button class="primary small" data-action="open-project" data-id="${esc(project.id)}">${active ? 'ادامه کار' : 'انتخاب و باز کردن'}</button>
+          <button class="small" data-action="view" data-view="rows" data-open="${esc(project.id)}">ریز متره</button>
+          <button class="danger small" data-action="delete-project" data-id="${esc(project.id)}">حذف</button>
+        </div>
+      </div>`;
+    })
+    .join('');
+  const newBranchChecks = BRANCHES.map((b) => `<label class="check" style="display:inline-flex;align-items:center;gap:5px;margin-inline-end:10px;color:var(--ink);font-size:12px"><input type="checkbox" data-new-branch value="${b.id}" checked /> ${esc(branchName(b.id))}</label>`).join('');
+  return `
+    <div class="card">
+      <h2>پروژه جدید</h2>
+      <div class="grid">
+        ${field('نام پروژه', `<input id="new-project-name" placeholder="مثلاً پروژه ساختمان الف" />`)}
+        ${field('سال پایه', `<input class="num" value="1404" readonly />`)}
+      </div>
+      <div style="margin-top:8px"><small>رشته‌های فهرست‌بها (می‌توانی بعداً هم عوض کنی):</small><br />${newBranchChecks}</div>
+      <div style="margin-top:10px"><button class="primary" data-action="create-project">ساخت پروژه</button></div>
+    </div>
+
+    <div class="card">
+      <h2>پروژه‌ها <span class="spacer"></span> <small>${store.projects.length} پروژه</small></h2>
+      ${cards || '<p class="muted">هنوز پروژه‌ای نساخته‌ای.</p>'}
     </div>`;
 }
 
@@ -394,7 +492,6 @@ function projectView(project: Core.Project): string {
         مشمول تعدیل
       </label>
       <small>تاریخ خاتمه برای قاعده «میانگین پس از خاتمه مجاز» در تعدیل استفاده می‌شود (ADR-0016).</small>
-      <div style="margin-top:10px"><button data-action="view" data-view="coefficients">رفتن به ضرایب این پروژه</button></div>
     </div>`;
 }
 
@@ -426,18 +523,18 @@ function coefficientsView(project: Core.Project): string {
 
   return `
     <div class="card">
-      <h2>ضرایب پروژه <span class="spacer"></span><span class="badge">${esc(project.name)}</span></h2>
+      <h2>ضرایب پایه پروژه <span class="spacer"></span><span class="badge">${esc(project.name)}</span></h2>
       <p class="muted" style="font-size:13px">این بخش جدا از فرم پیمان و ریز متره است. همه خانه‌ها خالی شروع می‌شوند و باید برای هر پروژه دستی وارد شوند. ضریب هر پروژه جداگانه ذخیره می‌شود.</p>
-      ${allEmpty ? '<div class="alert note" style="margin-bottom:10px">همه ضرایب خالی است. تا وقتی عددی وارد نشود، ضریب‌ها ۱ و ضریب پای کار در صورت‌وضعیت ۰٫۷۰ و ارقام گرد کردن ۳ در نظر گرفته می‌شود.</div>' : ''}
+      ${allEmpty ? `<div class="alert note" style="margin-bottom:10px">همه ضرایب خالی است. تا وقتی عددی وارد نشود، ضریب‌ها ۱ و ارقام گرد کردن ۳ در نظر گرفته می‌شود${payaKarOn() ? ' و ضریب پای کار در صورت‌وضعیت ۰٫۷۰' : ''}.</div>` : ''}
       <div class="grid cols-3">
         ${field('ضریب پیشنهادی / فهرست', `<input class="num" inputmode="decimal" data-project-field="coefficients.listFactor" value="${esc(c.listFactor)}" placeholder="دستی وارد کن" />`)}
         ${field('ضریب منطقه‌ای (BR-02)', `<input class="num" inputmode="decimal" data-project-field="coefficients.regionFactor" value="${esc(c.regionFactor)}" placeholder="دستی وارد کن" />`)}
         ${field('ضریب بالاسری (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.overhead" value="${esc(c.overhead)}" placeholder="دستی وارد کن" />`)}
         ${field('ضریب منطقی (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.logical" value="${esc(c.logical)}" placeholder="دستی وارد کن" />`)}
-        ${field('ضریب پای کار (BR-03)', `<input class="num" inputmode="decimal" data-project-field="coefficients.payaKarFactor" value="${esc(c.payaKarFactor)}" placeholder="پیش‌فرض 0.70" />`)}
+        ${payaKarOn() ? field('ضریب پای کار (BR-03)', `<input class="num" inputmode="decimal" data-project-field="coefficients.payaKarFactor" value="${esc(c.payaKarFactor)}" placeholder="پیش‌فرض 0.70" />`) : ''}
         ${field('ارقام اعشار گرد کردن (۰ تا ۱۲)', `<input class="num" inputmode="numeric" data-project-field="coefficients.roundingStep" value="${esc(c.roundingStep)}" placeholder="پیش‌فرض 3" />`)}
       </div>
-      <p class="muted" style="margin-top:8px;font-size:12px">حاصل‌ضرایب هر فصل = (ضریب فصل یا ضریب پیشنهادی/فهرست) × ضریب منطقه‌ای، گردشده تا ارقام اعشار بالا. پای کار فقط در صورت‌وضعیت اعمال می‌شود (ADR-0017).</p>
+      <p class="muted" style="margin-top:8px;font-size:12px">حاصل‌ضرایب هر فصل = (ضریب فصل یا ضریب پیشنهادی/فهرست) × ضریب منطقه‌ای، گردشده تا ارقام اعشار بالا.${payaKarOn() ? ' پای کار فقط در صورت‌وضعیت اعمال می‌شود (ADR-0017).' : ' محاسبه مصالح پای کار خاموش است.'}</p>
       <h3 style="margin-top:12px">ضریب هر فصل</h3>
       <div class="table-wrap">
         <table>
@@ -507,7 +604,7 @@ function projectRowCard(row: Core.Row): string {
   const qtyText = qtyValue === 0n ? '' : Core.decText(qtyValue);
   const kindBadge = row.rowKind === 'minus' ? '<span class="badge minus">کسربها</span>' : row.rowKind === 'plus' ? '<span class="badge plus">اضافه‌بها</span>' : '';
   const starBadge = row.pricing === 'star' ? '<span class="badge star">ستاره‌دار</span>' : '';
-  const pkBadge = Core.AppendixMatching.isPayaKar(row) ? '<span class="badge payakar">پای کار</span>' : '';
+  const pkBadge = payaKarOn() && Core.AppendixMatching.isPayaKar(row) ? '<span class="badge payakar">پای کار</span>' : '';
   const showAdjusted = adjusted !== base;
   return `<div class="row-card">
     <div class="head">
@@ -528,7 +625,7 @@ function projectRowCard(row: Core.Row): string {
       ? subrowsTable(row, subrows)
       : `<div style="margin-top:8px;text-align:left"><button class="small" data-action="add-subrow" data-row-id="${esc(row.id)}">افزودن جدول ابعاد (تعداد × طول × عرض × ارتفاع)</button></div>`}
     <div class="foot">
-      <label class="check"><input type="checkbox" data-row-id="${esc(row.id)}" data-row-field="isPayaKar" ${row.isPayaKar ? 'checked' : ''} /> پای کار</label>
+      ${payaKarOn() ? `<label class="check"><input type="checkbox" data-row-id="${esc(row.id)}" data-row-field="isPayaKar" ${row.isPayaKar ? 'checked' : ''} /> پای کار</label>` : ''}
       <label class="check"><input type="checkbox" data-row-id="${esc(row.id)}" data-row-field="noAdjustment" ${row.noAdjustment ? 'checked' : ''} /> فاقد تعدیل</label>
       <span class="amount num">${money(base)} ریال${showAdjusted ? ` <small>(با تعدیل: ${money(adjusted)})</small>` : ''}</span>
     </div>
@@ -625,6 +722,12 @@ function itemLookupHtml(): string {
 }
 
 function rowsView(project: Core.Project): string {
+  const allowed = projectBranches(project);
+  if (!allowed.includes(selectedBranch)) {
+    selectedBranch = allowed[0] ?? 'abnieh';
+    refreshSelectedItems();
+  }
+  const shownBranches = BRANCHES.filter((b) => allowed.includes(b.id));
   const chaptersInUse = Array.from(new Set(project.rows.map((r) => r.chapter))).sort();
   const baseTotal = Core.sum(project.rows.map((r) => Core.baseAmount(r)));
   const resultsHtml = searchResultsHtml();
@@ -632,7 +735,7 @@ function rowsView(project: Core.Project): string {
     <div class="card">
       <h2>انتخاب فهرست بها و افزودن آیتم</h2>
       <div class="grid">
-        <div>${field('فهرست بها', `<select id="price-list">${BRANCHES.map((b) => `<option value="${b.id}" ${b.id === selectedBranch ? 'selected' : ''}>${esc(b.label)} (${(rowsByBranch[b.id]?.length ?? 0).toLocaleString('fa-IR')} ردیف)</option>`).join('')}</select>`)}</div>
+        <div>${field('فهرست بها', `<select id="price-list">${shownBranches.map((b) => `<option value="${b.id}" ${b.id === selectedBranch ? 'selected' : ''}>${esc(b.label)} (${(rowsByBranch[b.id]?.length ?? 0).toLocaleString('fa-IR')} ردیف)</option>`).join('')}</select>`)}</div>
         <div>${field('شماره آیتم', `<input id="item-code" class="num" value="${esc(itemCodeQuery)}" placeholder="مثلاً 080101" inputmode="numeric" autocomplete="off" />`)}</div>
       </div>
       <div id="item-lookup-result" style="margin-top:8px">${itemLookupHtml()}</div>
@@ -666,9 +769,9 @@ function rowsView(project: Core.Project): string {
         ${field('بهای واحد (ریال)', `<input id="custom-price" class="num" inputmode="decimal" value="0" />`)}
         ${field('مقدار', `<input id="custom-qty" class="num" inputmode="decimal" value="0" />`)}
       </div>
-      <label class="check" style="display:flex;align-items:center;gap:6px;margin:10px 0;color:var(--ink);font-size:13px">
+      ${payaKarOn() ? `<label class="check" style="display:flex;align-items:center;gap:6px;margin:10px 0;color:var(--ink);font-size:13px">
         <input type="checkbox" id="custom-payakar" /> آیتم پای کار (ضریب کاهش در صورت‌وضعیت، تعدیل با شاخص فصل مقصد)
-      </label>
+      </label>` : ''}
       <button class="primary" data-action="add-custom">افزودن ردیف دستی</button>
       <small>کد باید رقم و خط تیره باشد، دست‌کم دو رقم، بدون خط تیره در ابتدا/انتها (BR-07). فصل = دو رقم اول کد.</small>
     </div>`;
@@ -680,7 +783,7 @@ function rowsView(project: Core.Project): string {
 
 function chaptersTable(project: Core.Project): string {
   const chapters = Core.chapterTotals(project);
-  const isStatement = project.section === 'statement';
+  const isStatement = payaKarOn() && project.section === 'statement';
   const rows = chapters
     .map((c) => {
       const factor = Core.factorFor(project.coefficients, c.chapter, 'unit');
@@ -708,49 +811,90 @@ function chaptersTable(project: Core.Project): string {
   </table></div>`;
 }
 
-function totalsSummaryHtml(project: Core.Project): string {
-  const totals = Core.bookletsTotals(project);
-  const isStatement = project.section === 'statement';
+function branchTotalsHtml(project: Core.Project): string {
   const chapters = Core.chapterTotals(project);
   const rows = project.rows;
-  const st = statementCopy(project);
-  const workTotal = Core.sum(rows.map((r) => Core.adjustedAmount(st, r)));
-  const payaKarBase = Core.sum(rows.filter((r) => Core.AppendixMatching.isPayaKar(r)).map((r) => Core.adjustedAmount(st, r)));
-  const payaKarFactor = Core.dec(st.coefficients.payaKarFactor || '0.70');
-  const payaKarAmount = Core.mul(payaKarBase, payaKarFactor);
-  const chaptersTotal = Core.sum(chapters.map((c) => c.final));
-  const adjOn = project.adjustment.enabled;
-  const grand = Core.projectGrandTotal(project);
+  const body = BRANCHES.map((b) => {
+    const branchRows = rows.filter((r) => branchOfRow(r) === b.id);
+    const branchChapters = chapters.filter((c) => chapterBranch(c.chapter) === b.id);
+    const normal = Core.sum(branchChapters.map((c) => c.normal));
+    const plus = Core.sum(branchChapters.map((c) => c.plus));
+    const minus = Core.sum(branchChapters.map((c) => c.minus));
+    const star = Core.sum(branchChapters.map((c) => c.star));
+    const factorial = Core.sum(branchChapters.map((c) => c.factorial));
+    const total = Core.sum(branchChapters.map((c) => c.final));
+    return `<tr>
+      <td>${esc(branchName(b.id))}</td>
+      <td class="num">${branchRows.length}</td>
+      <td class="num">${money(normal)}</td>
+      <td class="num">${money(plus)}</td>
+      <td class="num">${money(minus)}</td>
+      <td class="num">${money(star)}</td>
+      <td class="num">${money(factorial)}</td>
+      <td class="num"><strong>${money(total)}</strong></td>
+    </tr>`;
+  }).join('');
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>رشته</th><th class="num">ردیف</th><th class="num">عادی</th><th class="num">اضافه‌بها</th><th class="num">کسربها</th><th class="num">ستاره‌دار</th><th class="num">فاکتوری</th><th class="num">جمع فصل‌ها (ریال)</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table></div>`;
+}
 
-  return `
-    <div class="total-line"><span>جمع فصل‌ها (${chapters.length} فصل)</span><span class="num">${money(chaptersTotal)}</span></div>
-    <div class="total-line"><span>تجهیز و برچیدن (فصل ۴۲/۹۹، جدا از جمع فصل‌ها)</span><span class="num">${money(totals.equipmentTotal)}</span></div>
-    <div class="total-line"><span>تعدیل خالص (خطوط دستی)</span><span class="num">${money(totals.adjustmentNet)}</span></div>
-    <div class="total-line grand"><span>${isStatement ? 'جمع صورت‌وضعیت با پای کار' : 'جمع کل ' + sectionLabel(project.section)}</span><span class="num">${money(isStatement ? grand : totals.grandTotal)}</span></div>
-    ${!isStatement
-      ? `<div class="alert note" style="margin-top:10px">ردیف پای کار در برآورد با بهای کامل حساب می‌شود؛ پای کار فقط در صورت‌وضعیت اعمال می‌شود (ADR-0017).</div>`
-      : `<div class="total-line" style="margin-top:8px"><span>جمع کارکرد برگه مالی (با تعدیل، بدون کاهش پای کار)</span><span class="num">${money(workTotal)}</span></div>
-         <div class="total-line"><span>مبلغ پای کار (ضریب ${factorText(payaKarFactor)})</span><span class="num">${money(payaKarAmount)}</span></div>
-         <div class="total-line grand"><span>جمع برگه مالی با پای کار</span><span class="num">${money(grand)}</span></div>
-         ${adjOn ? '<div class="alert note" style="margin-top:8px">جدول فصل‌ها بدون تعدیل است؛ جمع تعدیل‌دار در برگه مالی آمده (ضریب تعدیل فعال است).</div>' : ''}`}
-  `;
+/** Estimate view of the project: payaKar is never applied here. */
+function estimateCopy(project: Core.Project): Core.Project {
+  return { ...project, section: 'estimate' };
 }
 
 function summaryView(project: Core.Project): string {
-  const isStatement = project.section === 'statement';
+  const est = estimateCopy(project);
+  const chapters = Core.chapterTotals(est);
+  const totals = Core.bookletsTotals(est);
+  const chaptersTotal = Core.sum(chapters.map((c) => c.final));
   return `
     <div class="card">
-      <h2>خلاصه متره و برگه مالی <span class="spacer"></span> <span class="badge">${esc(sectionLabel(project.section))}</span></h2>
-      <div class="grid" style="margin-bottom:10px">
-        <div>${field('بخش محاسبه', `<select data-project-field="section"><option value="estimate" ${project.section === 'estimate' ? 'selected' : ''}>برآورد</option><option value="proposal" ${project.section === 'proposal' ? 'selected' : ''}>پیشنهاد قیمت</option><option value="statement" ${project.section === 'statement' ? 'selected' : ''}>صورت‌وضعیت</option></select>`)}</div>
-        <div>${field('نام پروژه', `<input data-project-field="name" value="${esc(project.name)}" />`)}</div>
-      </div>
-      ${chaptersTable(project)}
+      <h2>خلاصه متره <span class="spacer"></span> <span class="badge">${esc(project.name)}</span></h2>
+      <p class="muted" style="font-size:13px">جمع فصل‌ها به تفکیک رشته. ردیف‌های پیوست ۱ (کد ۴۱) به فصل مقصد خود منتقل می‌شوند (ADR-0015) و فصل‌های ۴۲ و ۹۹ جدا از جمع فصل‌ها هستند.</p>
+      ${branchTotalsHtml(est)}
     </div>
     <div class="card">
-      <h2>برگه مالی</h2>
-      ${totalsSummaryHtml(project)}
-      ${!isStatement ? `<div style="margin-top:10px"><button class="primary" data-action="make-statement">تبدیل بخش به صورت‌وضعیت و اعمال پای کار</button></div>` : ''}
+      <h2>جمع فصل‌ها</h2>
+      ${chaptersTable(est)}
+    </div>
+    <div class="card">
+      <h2>جمع‌های کلی خلاصه متره</h2>
+      <div class="total-line"><span>جمع فصل‌ها (${chapters.length} فصل)</span><span class="num">${money(chaptersTotal)}</span></div>
+      <div class="total-line"><span>تجهیز و برچیدن (فصل ۴۲/۹۹، جدا از جمع فصل‌ها)</span><span class="num">${money(totals.equipmentTotal)}</span></div>
+      <div class="total-line grand"><span>جمع کل خلاصه متره</span><span class="num">${money(totals.grandTotal)}</span></div>
+      <div style="margin-top:10px"><button class="primary" data-action="view" data-view="financial">رفتن به برگه مالی</button></div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Financial sheet
+// ---------------------------------------------------------------------------
+
+function financialView(project: Core.Project): string {
+  const est = estimateCopy(project);
+  const chapters = Core.chapterTotals(est);
+  const totals = Core.bookletsTotals(est);
+  const chaptersTotal = Core.sum(chapters.map((c) => c.final));
+  return `
+    <div class="card">
+      <h2>برگه مالی <span class="spacer"></span> <span class="badge">${esc(project.name)}</span></h2>
+      <div class="grid" style="margin-bottom:10px">
+        <div>${field('نام پروژه', `<input data-project-field="name" value="${esc(project.name)}" />`)}</div>
+        <div class="field"><label>جمع نهایی چند رشته‌ای (ریال)</label><div class="total-line grand" style="border:0;padding:6px 0"><span class="num">${money(totals.grandTotal)}</span></div></div>
+      </div>
+      <div class="total-line"><span>جمع فصل‌ها (${chapters.length} فصل)</span><span class="num">${money(chaptersTotal)}</span></div>
+      <div class="total-line"><span>تجهیز و برچیدن (فصل ۴۲/۹۹)</span><span class="num">${money(totals.equipmentTotal)}</span></div>
+      <div class="total-line"><span>تعدیل خالص (خطوط دستی)</span><span class="num">${money(totals.adjustmentNet)}</span></div>
+      <div class="total-line grand"><span>جمع کل برآورد (بدون کسر پای کار)</span><span class="num">${money(totals.grandTotal)}</span></div>
+      <div class="alert note" style="margin-top:10px">در برگه مالی، ضرایب هر فصل اعمال می‌شود و ردیف‌های پای کار با بهای کامل حساب می‌شوند. محاسبه مصالح پای کار ${payaKarOn() ? 'روشن است و در صورت‌وضعیت اعمال می‌شود.' : 'خاموش است.'}</div>
+      <div style="margin-top:10px"><button class="primary" data-action="view" data-view="reports" data-report="financial">چاپ / خروجی PDF برگه مالی</button></div>
+    </div>
+    <div class="card">
+      <h2>جمع کل به تفکیک رشته</h2>
+      ${branchTotalsHtml(est)}
     </div>
     <div class="card">
       <h2>یادآوری مقدارها</h2>
@@ -759,7 +903,7 @@ function summaryView(project: Core.Project): string {
 }
 
 // ---------------------------------------------------------------------------
-// View: Statement (صورت‌وضعیت + تعدیل)
+// View: Statement (صورت‌وضعیت)
 // ---------------------------------------------------------------------------
 
 function statementView(project: Core.Project): string {
@@ -767,12 +911,68 @@ function statementView(project: Core.Project): string {
   const adj = project.adjustment;
   const endDate = project.contract.endDate;
   const factor = adj.enabled ? Core.adjustmentFactor(adj, endDate) : Core.ONE;
-  const total = Core.statementTotal(st);
+  const total = Core.statementGrandTotal(st);
   const workTotal = Core.sum(project.rows.map((r) => Core.adjustedAmount(st, r)));
   const payaKarBase = Core.sum(project.rows.filter((r) => Core.AppendixMatching.isPayaKar(r)).map((r) => Core.adjustedAmount(st, r)));
   const payaKarFactor = Core.dec(st.coefficients.payaKarFactor || '0.70');
   const payaKarAmount = Core.mul(payaKarBase, payaKarFactor);
-  const workBase = adj.enabled ? Core.statementWorkBase(project) : total;
+  const versions = project.statementVersions ?? [];
+  const versionRows = versions
+    .map((v) => `<tr>
+      <td>${esc(v.title)}</td>
+      <td>${v.role === 'consultant' ? 'مشاور' : 'پیمانکار'}</td>
+      <td class="num">${esc(v.percent)}٪</td>
+      <td class="num">${money(Core.dec(v.amount || '0'))}</td>
+      <td class="num">${esc(v.date)}</td>
+      <td><button class="danger small" data-action="remove-statement-version" data-id="${esc(v.id)}">حذف</button></td>
+    </tr>`)
+    .join('');
+
+  return `
+    <div class="card">
+      <h2>صورت‌وضعیت <span class="spacer"></span> <span class="badge">${esc(project.name)}</span></h2>
+      <p class="muted" style="font-size:13px">این صفحه همیشه با بخش «صورت‌وضعیت» حساب می‌کند. ردیف‌های پیوست ۱ در فصل مقصد جمع می‌شوند (ADR-0015).</p>
+      <div class="total-line"><span>جمع کارکرد با تعدیل (قبل از کاهش پای کار)</span><span class="num">${money(workTotal)}</span></div>
+      ${payaKarOn()
+        ? `<div class="total-line"><span>ردیف‌های پای کار با ضریب ${factorText(payaKarFactor)}</span><span class="num">${money(payaKarAmount)}</span></div>`
+        : '<div class="alert note" style="margin-top:6px">محاسبه مصالح پای کار خاموش است؛ صورت‌وضعیت برابر برآورد است (بدون کسر پای کار).</div>'}
+      <div class="total-line grand"><span>جمع صورت‌وضعیت</span><span class="num">${money(total)}</span></div>
+      <div class="total-line"><span>ضریب تعدیل فعلی</span><span class="num">${factorText(factor)}</span></div>
+      ${!adj.enabled ? '<div class="alert note" style="margin-top:8px">تعدیل خاموش است؛ ضریب تعدیل هر ردیف ۱ است. برای تنظیم تعدیل به بخش «تعدیل» برو.</div>' : ''}
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="primary" data-action="view" data-view="adjustment">رفتن به تعدیل</button>
+        <button data-action="view" data-view="reports" data-report="statement">چاپ / خروجی PDF صورت‌وضعیت</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>ذخیره نسخه صورت‌وضعیت (پیمانکار / مشاور)</h2>
+      <div class="grid cols-3">
+        ${field('عنوان نسخه', `<input id="stmt-version-title" placeholder="مثلاً صورت‌وضعیت ۱" />`)}
+        ${field('نقش', `<select id="stmt-version-role"><option value="contractor">پیمانکار</option><option value="consultant">مشاور</option></select>`)}
+        ${field('درصد کارکرد', `<input id="stmt-percent" class="num" inputmode="decimal" value="100" />`)}
+      </div>
+      <div style="margin-top:10px"><button class="primary" data-action="save-statement-version">ذخیره نسخه صورت‌وضعیت</button></div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table>
+          <thead><tr><th>عنوان</th><th>نقش</th><th class="num">درصد</th><th class="num">مبلغ (ریال)</th><th class="num">تاریخ</th><th></th></tr></thead>
+          <tbody>${versionRows || '<tr><td colspan="6" class="muted">هنوز نسخه‌ای ذخیره نشده است.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Adjustment (تعدیل — بخش مستقل)
+// ---------------------------------------------------------------------------
+
+function adjustmentView(project: Core.Project): string {
+  const st = statementCopy(project);
+  const adj = project.adjustment;
+  const endDate = project.contract.endDate;
+  const factor = adj.enabled ? Core.adjustmentFactor(adj, endDate) : Core.ONE;
+  const base = Core.statementGrandTotal(st);
+  const workBase = adj.enabled ? Core.statementWorkBase(project) : base;
   const lines = adj.enabled ? Core.periodLines(workBase, adj, endDate) : [];
 
   const periodRows = adj.periods
@@ -803,22 +1003,8 @@ function statementView(project: Core.Project): string {
 
   return `
     <div class="card">
-      <h2>صورت‌وضعیت و پای کار</h2>
-      <p class="muted" style="font-size:13px">این صفحه مستقل از بخش پروژه، همیشه با بخش «صورت‌وضعیت» حساب می‌کند: ردیف‌های پای کار (پیوست ۱ و تیک پای کار) با ضریب کاهش پای کار و ردیف‌های پیوست ۱ در فصل مقصد جمع می‌شوند (ADR-0017/0015).</p>
-      <div class="total-line"><span>جمع کارکرد با تعدیل (قبل از کاهش پای کار)</span><span class="num">${money(workTotal)}</span></div>
-      <div class="total-line"><span>ردیف‌های پای کار با ضریب ${factorText(payaKarFactor)}</span><span class="num">${money(payaKarAmount)}</span></div>
-      <div class="total-line grand"><span>جمع صورت‌وضعیت</span><span class="num">${money(total)}</span></div>
-      <div class="total-line"><span>ضریب تعدیل فعلی</span><span class="num">${factorText(factor)}</span></div>
-      ${adj.enabled ? `<div class="total-line"><span>جمع تعدیل (مابه‌التفاوت × ضریب)</span><span class="num">${money(total - workBase)}</span></div>` : ''}
-      ${!adj.enabled ? '<div class="alert note" style="margin-top:8px">تعدیل خاموش است؛ ضریب تعدیل هر ردیف ۱ است.</div>' : ''}
-      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-        <button class="primary" data-action="make-statement">تهیه صورت‌وضعیت از ${money(total)}</button>
-        <button data-action="view" data-view="summary">دیدن خلاصه و برگه مالی</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>تعدیل صورت‌وضعیت (BR-20 تا BR-24)</h2>
+      <h2>تعدیل <span class="spacer"></span> <span class="badge">${esc(project.name)}</span></h2>
+      <p class="muted" style="font-size:13px">تعدیل بخش مستقل است و جدا از صورت‌وضعیت ذخیره می‌شود. مبنای کارکرد: ${money(base)} ریال. اعمال شاخص فصل مقصد روی ردیف‌های پای کار ${payaKarOn() ? 'فعال است' : 'غیرفعال است (کلید مصالح پای کار خاموش است)'}.</p>
       <label class="check" style="display:flex;align-items:center;gap:8px;margin-bottom:10px;color:var(--ink);font-size:13px">
         <input type="checkbox" data-adjustment-field="enabled" ${adj.enabled ? 'checked' : ''} /> تعدیل فعال است
       </label>
@@ -844,6 +1030,8 @@ function statementView(project: Core.Project): string {
       </div>
       <div style="margin-top:8px"><button data-action="add-period">افزودن دوره دستی</button></div>
       <small>وزن = سهم روزهای کارکرد دوره از کل روزهای بازه؛ اگر تاریخ دوره‌ها خالی/نامعتبر باشد وزن از فیلد «وزن» می‌آید (ADR-0016).</small>
+      <div class="total-line" style="margin-top:10px"><span>ضریب تعدیل فعلی</span><span class="num">${factorText(factor)}</span></div>
+      ${adj.enabled ? `<div class="total-line"><span>جمع تعدیل (مابه‌التفاوت × ضریب)</span><span class="num">${money(Core.statementTotal(st) - Core.statementWorkBase(project))}</span></div>` : ''}
       ${lines.length > 0
         ? `<h3 style="margin-top:14px">خطوط تعدیل (مبنای کارکرد × سهم دوره × ضریب)</h3>
            <div class="table-wrap"><table>
@@ -851,6 +1039,7 @@ function statementView(project: Core.Project): string {
              <tbody>${lineRows}</tbody>
            </table></div>`
         : ''}
+      <div style="margin-top:12px"><button class="primary" data-action="view" data-view="reports" data-report="adjustment">گزارش تعدیل و چاپ / PDF</button></div>
     </div>`;
 }
 
@@ -873,6 +1062,7 @@ function buildReportHtml(project: Core.Project, kind: string): string {
     summary: 'خلاصه متره',
     financial: 'برگه مالی',
     statement: 'صورت‌وضعیت',
+    adjustment: 'گزارش تعدیل',
     rows: 'ریز متره',
     full: 'گزارش کامل برآورد و صورت‌وضعیت',
   };
@@ -885,7 +1075,12 @@ function buildReportHtml(project: Core.Project, kind: string): string {
       parts.push('<h2>خلاصه صورت‌وضعیت</h2>');
       parts.push(chaptersTable(stProject));
       parts.push(`<div class="total-line"><span>جمع کارکرد (با تعدیل، قبل از کاهش پای کار)</span><span class="num">${money(Core.sum(stProject.rows.map((r) => Core.adjustedAmount(stProject, r))))}</span></div>`);
-      parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت با پای کار</span><span class="num">${money(Core.projectGrandTotal(stProject))}</span></div>`);
+      if (payaKarOn()) {
+        parts.push(`<div class="total-line"><span>مبلغ پای کار</span><span class="num">${money(Core.sum(stProject.rows.map((r) => Core.statementAmount(stProject, r))))}</span></div>`);
+      } else {
+        parts.push('<p>محاسبه مصالح پای کار خاموش است؛ صورت‌وضعیت برابر برآورد است.</p>');
+      }
+      parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت</span><span class="num">${money(Core.projectGrandTotal(stProject))}</span></div>`);
       if (project.adjustment.enabled) {
         parts.push(`<p>ضریب تعدیل: ${factorText(Core.adjustmentFactor(project.adjustment, project.contract.endDate))}</p>`);
       }
@@ -900,12 +1095,40 @@ function buildReportHtml(project: Core.Project, kind: string): string {
     }
   }
   if (kind === 'statement' || kind === 'full') {
-    parts.push('<h2>صورت‌وضعیت (با پای کار)</h2>');
+    parts.push(`<h2>صورت‌وضعیت${payaKarOn() ? ' (با پای کار)' : ''}</h2>`);
     parts.push(chaptersTable(stProject));
-    parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت با پای کار</span><span class="num">${money(Core.projectGrandTotal(stProject))}</span></div>`);
+    parts.push(`<div class="total-line"><span>جمع صورت‌وضعیت</span><span class="num">${money(Core.projectGrandTotal(stProject))}</span></div>`);
     if (project.adjustment.enabled) {
       parts.push(`<p>ضریب تعدیل: ${factorText(Core.adjustmentFactor(project.adjustment, project.contract.endDate))}</p>`);
     }
+  }
+  if (kind === 'adjustment') {
+    const adj = project.adjustment;
+    const adjBase = Core.statementGrandTotal(stProject);
+    const workBase = adj.enabled ? Core.statementWorkBase(project) : adjBase;
+    const adjLines = adj.enabled ? Core.periodLines(workBase, adj, project.contract.endDate) : [];
+    parts.push('<h2>گزارش تعدیل</h2>');
+    parts.push(`<div class="total-line"><span>مبنای کارکرد</span><span class="num">${money(workBase)}</span></div>`);
+    parts.push(`<div class="total-line"><span>وضعیت تعدیل</span><span>${adj.enabled ? 'فعال' : 'خاموش'}</span></div>`);
+    parts.push(`<div class="total-line"><span>شاخص مبنا</span><span class="num">${esc(adj.baseIndex)}</span></div>`);
+    parts.push(`<div class="total-line"><span>روش پس از خاتمه</span><span>${esc(adj.postCompletionMethod)}</span></div>`);
+    if (adj.enabled) {
+      parts.push(`<div class="total-line"><span>ضریب تعدیل</span><span class="num">${factorText(Core.adjustmentFactor(adj, project.contract.endDate))}</span></div>`);
+      parts.push(`<div class="total-line"><span>جمع تعدیل</span><span class="num">${money(Core.statementTotal(stProject) - workBase)}</span></div>`);
+    }
+    if (adj.periods.length > 0) {
+      const pRows = adj.periods
+        .map((p) => `<tr><td>${esc(p.fromDate)}</td><td>${esc(p.toDate)}</td><td class="num">${Core.periodDays(p)}</td><td class="num">${esc(p.indexValue)}</td></tr>`)
+        .join('');
+      parts.push(`<table><thead><tr><th>از تاریخ</th><th>تا تاریخ</th><th class="num">روز</th><th class="num">شاخص دوره</th></tr></thead><tbody>${pRows}</tbody></table>`);
+    }
+    if (adjLines.length > 0) {
+      const lRows = adjLines
+        .map((line) => `<tr><td>${esc(line.label)}</td><td class="num">${line.days}</td><td class="num">${factorText(line.share)}</td><td class="num">${factorText(line.indexValue)}</td><td class="num">${factorText(line.coefficient)}</td><td class="num">${money(line.workAmount)}</td><td class="num">${money(line.adjustmentAmount)}</td></tr>`)
+        .join('');
+      parts.push(`<h2>خطوط تعدیل</h2><table><thead><tr><th>دوره</th><th class="num">روز</th><th class="num">سهم</th><th class="num">شاخص مؤثر</th><th class="num">ضریب</th><th class="num">مبلغ کارکرد</th><th class="num">مبلغ تعدیل</th></tr></thead><tbody>${lRows}</tbody></table>`);
+    }
+    parts.push(`<p>اعمال شاخص فصل مقصد روی ردیف‌های پای کار: ${payaKarOn() ? 'فعال' : 'غیرفعال (کلید مصالح پای کار خاموش است)'}.</p>`);
   }
   if (kind === 'rows' || kind === 'full') {
     parts.push('<h2>ریز متره</h2>');
@@ -928,6 +1151,7 @@ function reportsView(project: Core.Project): string {
     ['summary', 'خلاصه متره'],
     ['financial', 'برگه مالی'],
     ['statement', 'صورت‌وضعیت'],
+    ['adjustment', 'گزارش تعدیل'],
     ['rows', 'ریز متره'],
   ] as const;
   return `
@@ -949,10 +1173,10 @@ function reportsView(project: Core.Project): string {
 }
 
 // ---------------------------------------------------------------------------
-// View: Data
+// View: Settings data
 // ---------------------------------------------------------------------------
 
-function dataView(): string {
+function packagesHtml(): string {
   if (pkgs.length === 0) {
     return `
     <div class="card">
@@ -977,11 +1201,11 @@ function dataView(): string {
     <div class="card">
       <h2>داده پایه — ${esc(branchLabel(meta.branch))}</h2>
       <div class="total-line"><span>شناسه بسته</span><span class="num">${esc(meta.packageId)}</span></div>
-      <div class="total-line"><span>سال / رشته</span><span>${esc(meta.baseYear)} / ${esc(meta.branch)}</span></div>
+      <div class="total-line"><span>سال / رشته</span><span>${esc(meta.baseYear)} / ${esc(branchName(meta.branch))}</span></div>
       <div class="total-line"><span>نسخه داده</span><span class="num">${esc(meta.dataVersion)}</span></div>
       <div class="total-line"><span>تاریخ انتشار</span><span class="num">${esc(meta.publishedAt)}</span></div>
       <div class="total-line"><span>منبع</span><span>${esc(meta.source?.name ?? 'ایمتره (غیررسمی)')}</span></div>
-      <div class="total-line"><span>اعتماد</span><span class="num">${esc(meta.source?.trust ?? 'unofficial')}</span></div>
+      <div class="total-line"><span>اعتماد</span><span>${esc(trustLabel(meta.source?.trust ?? 'unofficial'))}</span></div>
       <div class="total-line"><span>چک‌سام</span><span class="num" style="font-size:10px">${esc(meta.checksum ? meta.checksum.slice(0, 16) + '…' : '—')}</span></div>
       ${meta.attribution ? `<small>${esc(meta.attribution)}</small>` : ''}
       <div class="total-line" style="margin-top:8px"><span>همه ردیف‌های این فهرست</span><span class="num">${branchItems.length}</span></div>
@@ -1011,19 +1235,19 @@ function dataView(): string {
 // View: Guide
 // ---------------------------------------------------------------------------
 
-function guideView(): string {
+function guideHtml(): string {
   return `
     <div class="card">
       <h2>راهنمای تست سریع</h2>
       <ol style="margin:0;padding-inline-start:18px">
-        <li>از تب <strong>خانه و پروژه‌ها</strong> دکمه «بارگذاری پروژه نمونه ۱۴۰۴» را بزن. این کار ۱۵۶۵ ردیف بسته ۱۴۰۴ ابنیه را با جدول ابعاد خالی می‌سازد؛ مقدارها صفر و خالی هستند.</li>
-        <li>به تب <strong>ریز متره</strong> برو. در خانه «فهرست بها» یکی از سه فهرست ۱۴۰۴ را انتخاب کن: ابنیه، تأسیسات مکانیکی، تأسیسات برقی. با شماره آیتم یا جستجو، ردیف را پیدا کن و به پروژه اضافه کن. بعد تعداد، طول، عرض و ارتفاع را پر کن.</li>
-        <li>به تب <strong>ضرایب</strong> برو و ضریب‌های این پروژه (پیشنهادی/فهرست، منطقه‌ای، بالاسری و…) را دستی وارد کن. این بخش برای هر پروژه خالی و جدا است.</li>
-        <li>به تب <strong>خلاصه و برگه مالی</strong> برو: جمع کل برآورد از مقدارهای همان ردیف‌ها حساب می‌شود. با دکمه «تبدیل بخش به صورت‌وضعیت» ردیف‌های پای کار پیوست ۱ با ضریب ۰٫۷۰ کم می‌شوند (ADR-0017).</li>
-        <li>در <strong>ریز متره</strong> دنبال کد ۴۱۰۲۰۲ (ماسه شسته) بگرد؛ در برآورد در فصل ۰۸ با بهای کامل است و در صورت‌وضعیت با ضریب ۰٫۷۰ در ستون «پای کار» فصل ۰۸ می‌آید.</li>
-        <li>در <strong>صورت‌وضعیت</strong> تعدیل را روشن کن، شاخص مبنا و شاخص دوره را بده و «ساخت دوره‌های کارکرد» را بزن تا ضریب تعدیل و خطوط تعدیل را ببینی.</li>
-        <li>در <strong>گزارش‌ها</strong> نوع گزارش را انتخاب کن و «چاپ / ذخیره PDF» را بزن؛ در پنجره چاپ Safari گزینه Share یا Save to Files را انتخاب کن.</li>
+        <li>از بخش <strong>خانه</strong> یا <strong>پروژه‌ها</strong> یک پروژه بساز، یا «بارگذاری پروژه نمونه ۱۴۰۴» را بزن. این کار ۱۵۶۵ ردیف بسته ۱۴۰۴ ابنیه را با جدول ابعاد خالی می‌سازد.</li>
+        <li>به <strong>ریز متره</strong> برو. در خانه «فهرست بها» یکی از سه فهرست ۱۴۰۴ را انتخاب کن: ابنیه، تأسیسات مکانیکی، تأسیسات برقی. با شماره آیتم یا جستجو، ردیف را پیدا کن و به پروژه اضافه کن. بعد تعداد، طول، عرض و ارتفاع را پر کن.</li>
+        <li>در <strong>فرم پیمان</strong>، ضریب‌های پایه (منطقه‌ای، بالاسری، پیشنهادی/فهرست و…) را دستی وارد کن. این بخش برای هر پروژه خالی و جدا است.</li>
+        <li>به <strong>خلاصه متره</strong> و <strong>برگه مالی</strong> برو: جمع فصل‌ها به تفکیک رشته و جمع کل برآورد را ببین.</li>
+        <li>در <strong>صورت‌وضعیت</strong> نسخه پیمانکار یا مشاور را ذخیره کن. در <strong>تعدیل</strong> دوره‌های کارکرد را اینترپوله کن تا ضریب تعدیل و خطوط تعدیل را ببینی.</li>
+        <li>در <strong>گزارش‌ها و خروجی</strong> نوع گزارش را انتخاب کن و «چاپ / ذخیره PDF» را بزن؛ در پنجره چاپ Safari گزینه Share یا Save to Files را انتخاب کن.</li>
       </ol>
+      <p class="muted" style="font-size:12px;margin-top:8px">محاسبه مصالح پای کار به‌صورت پیش‌فرض غیرفعال است تا از خطا جلوگیری شود. برای فعال‌سازی مطابق تکسا به تنظیمات بروید.</p>
     </div>
     <div class="card">
       <h2>نصب روی صفحه اصلی (PWA) و کار آفلاین</h2>
@@ -1045,6 +1269,47 @@ function guideView(): string {
 }
 
 // ---------------------------------------------------------------------------
+// View: Settings & backup
+// ---------------------------------------------------------------------------
+
+function settingsView(): string {
+  const backupCount = store.projects.length;
+  return `
+    <div class="card">
+      <h2>تنظیمات</h2>
+      <label class="check" style="display:flex;align-items:center;gap:10px;color:var(--ink);font-size:14px;margin:6px 0">
+        <input type="checkbox" id="setting-payakar" ${payaKarOn() ? 'checked' : ''} />
+        <span><strong>اعمال مصالح پای کار</strong><br /><small>پیش‌فرض: خاموش. وقتی خاموش است، تیک «پای کار» در ریز متره و برگه مالی نیست، صورت‌وضعیت برابر برآورد است و گزارش‌ها ردیف پای کار ندارند.</small></span>
+      </label>
+      <div class="alert note" style="margin-top:8px">محاسبه مصالح پای کار به‌صورت پیش‌فرض غیرفعال است تا از خطا جلوگیری شود. برای فعال‌سازی مطابق تکسا به تنظیمات بروید.</div>
+    </div>
+
+    <div class="card">
+      <h2>پشتیبان‌گیری و بازیابی</h2>
+      <p class="muted" style="font-size:13px">همه ${backupCount} پروژه در یک فایل JSON ذخیره می‌شوند. این فایل را در Files یا iCloud نگه دار.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="primary" data-action="export-backup">دانلود فایل پشتیبان (JSON)</button>
+        <label style="display:inline-flex;align-items:center;gap:8px;margin:0;font-size:13px;color:var(--ink)">بازیابی از فایل:
+          <input type="file" id="backup-file" accept="application/json,.json" style="width:auto;font-size:13px" />
+        </label>
+      </div>
+      <small>بازیابی، پروژه‌های فعلی را با محتوای فایل جایگزین می‌کند.</small>
+    </div>
+
+    <div class="card">
+      <h2>نصب روی صفحه اصلی (PWA) و کار آفلاین</h2>
+      <ol style="margin:0;padding-inline-start:18px">
+        <li>در Safari دکمه <strong>Share</strong> (مربع با فلش) را بزن.</li>
+        <li><strong>Add to Home Screen</strong> را انتخاب کن.</li>
+        <li>بعد از اولین باز شدن، همه فایل‌ها و داده در مرورگر ذخیره می‌شوند و اپ بدون اینترنت هم باز می‌شود.</li>
+      </ol>
+    </div>
+
+    ${guideHtml()}
+    ${packagesHtml()}`;
+}
+
+// ---------------------------------------------------------------------------
 // Render
 // ---------------------------------------------------------------------------
 
@@ -1055,49 +1320,58 @@ function render(): void {
   const project = activeProject();
   const activeView = view;
 
-  const tabs = VIEWS.map(([key, label]) => `<button data-action="view" data-view="${key}" class="${activeView === key ? 'active' : ''}">${tabIcon(key)}<span>${label}</span></button>`).join('');
+  const navButtons = VIEWS.map(([key, label]) => `<button data-action="view" data-view="${key}" class="${activeView === key ? 'active' : ''}">${tabIcon(key)}<span>${label}</span></button>`).join('');
 
   let body = '';
   if (activeView === 'home') body = homeView();
-  else if (activeView === 'guide') body = guideView();
-  else if (activeView === 'data') body = dataView();
+  else if (activeView === 'projects') body = projectsView();
+  else if (activeView === 'settings') body = settingsView();
   else if (!project) {
-    body = `<div class="card"><h2>پروژه‌ای انتخاب نشده</h2><p class="muted">از تب «خانه و پروژه‌ها» یک پروژه بساز یا پروژه نمونه ۱۴۰۴ را بارگذاری کن.</p><button class="primary" data-action="view" data-view="home">رفتن به خانه</button></div>`;
+    body = `<div class="card"><h2>پروژه‌ای انتخاب نشده</h2><p class="muted">از بخش «پروژه‌ها» یک پروژه بساز یا پروژه نمونه ۱۴۰۴ را بارگذاری کن.</p><button class="primary" data-action="view" data-view="projects">رفتن به پروژه‌ها</button></div>`;
   } else if (activeView === 'rows') body = rowsView(project);
   else if (activeView === 'summary') body = summaryView(project);
+  else if (activeView === 'financial') body = financialView(project);
   else if (activeView === 'statement') body = statementView(project);
+  else if (activeView === 'adjustment') body = adjustmentView(project);
   else if (activeView === 'reports') body = reportsView(project);
-  else if (activeView === 'project') body = projectView(project);
-  else if (activeView === 'coefficients') body = coefficientsView(project);
+  else if (activeView === 'contract') body = projectView(project) + coefficientsView(project);
 
-  const projectBar = project && ['rows', 'summary', 'statement', 'reports', 'project', 'coefficients'].includes(activeView)
+  const projectBar = project && ['rows', 'summary', 'financial', 'statement', 'adjustment', 'reports', 'contract'].includes(activeView)
     ? `<div class="project-bar">
         <select data-action="switch-project" aria-label="انتخاب پروژه">
           ${store.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === store.activeId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select>
-        <span class="badge">${esc(sectionLabel(project.section))}</span>
+        <span class="badge">${esc(project.name)}</span>
         <span class="name" style="font-size:12px">${project.rows.length} ردیف</span>
         <button class="primary small" data-action="view" data-view="summary">خلاصه</button>
       </div>`
     : '';
 
   root.innerHTML = `
-    <header class="topbar">
-      <div class="topbar-row">
-        <img class="logo" src="./icons/icon-192.png" alt="" />
-        <div>
-          <div class="brand">تکسا موبایل</div>
-      <div class="sub">نسخه وب آزمایشی · فهرست‌های ۱۴۰۴: ابنیه، مکانیکی، برقی (${allItemsCount() || 4199} ردیف)</div>
-        </div>
-        <span class="count">آفلاین ✓</span>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="منوی بخش‌ها">
+        <div class="side-brand"><img class="logo" src="./icons/icon-192.png" alt="" /><span>تکسا موبایل</span></div>
+        ${navButtons}
+      </aside>
+      <div class="content">
+        <header class="topbar">
+          <div class="topbar-row">
+            <img class="logo" src="./icons/icon-192.png" alt="" />
+            <div>
+              <div class="brand">تکسا موبایل</div>
+              <div class="sub">فهرست‌های ۱۴۰۴: ابنیه، مکانیکی، برقی (${allItemsCount() || 4199} ردیف)</div>
+            </div>
+            <span class="count">آفلاین ✓</span>
+          </div>
+        </header>
+        <main class="wrap">
+          ${flash ? `<div class="alert ${flash.kind}">${esc(flash.text)}</div>` : ''}
+          ${projectBar}
+          ${body}
+        </main>
       </div>
-    </header>
-    <nav class="tabs">${tabs}</nav>
-    <main class="wrap">
-      ${flash ? `<div class="alert ${flash.kind}">${esc(flash.text)}</div>` : ''}
-      ${projectBar}
-      ${body}
-    </main>`;
+      <nav class="bottomnav" aria-label="منوی بخش‌ها">${navButtons}</nav>
+    </div>`;
   flash = null;
   if (scrollY > 0) requestAnimationFrame(() => window.scrollTo(0, scrollY));
 }
@@ -1132,11 +1406,90 @@ function createNewProject(): void {
     return;
   }
   const project = Core.createProject(name);
+  const chosen = Array.from(document.querySelectorAll('[data-new-branch]:checked'))
+    .map((el) => (el as HTMLInputElement).value);
+  if (chosen.length > 0) project.branches = BRANCHES.map((b) => b.id).filter((id) => chosen.includes(id));
   store.projects.unshift(project);
   store.activeId = project.id;
   saveStore();
   view = 'rows';
   setFlash('ok', 'پروژه ساخته شد. از ریز متره ردیف اضافه کن.');
+  render();
+}
+
+function exportBackup(): void {
+  try {
+    const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), store, settings }, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `texamobile-backup-${jalaliToday().replace(/\//g, '-')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setFlash('ok', 'فایل پشتیبان ساخته شد. آن را در Files یا iCloud ذخیره کن.');
+    render();
+  } catch {
+    setFlash('err', 'ساخت فایل پشتیبان انجام نشد.');
+    render();
+  }
+}
+
+function importBackup(input: HTMLInputElement): void {
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result ?? ''));
+      const next = normalizeStore(parsed?.store ?? parsed);
+      if (!Array.isArray(parsed?.store?.projects) && !Array.isArray(parsed?.projects)) throw new Error('bad file');
+      if (!window.confirm(`بازیابی ${next.projects.length} پروژه از فایل؟ پروژه‌های فعلی جایگزین می‌شوند.`)) return;
+      store = next;
+      if (parsed?.settings && typeof parsed.settings.applyPayaKar === 'boolean') {
+        settings = { applyPayaKar: parsed.settings.applyPayaKar };
+        saveSettings();
+      }
+      saveStore();
+      setFlash('ok', `${next.projects.length} پروژه از فایل بازیابی شد.`);
+      render();
+    } catch {
+      setFlash('err', 'فایل پشتیبان معتبر نیست.');
+      render();
+    }
+  };
+  reader.readAsText(file);
+}
+
+function saveStatementVersion(): void {
+  const project = activeProject();
+  if (!project) return;
+  const title = (document.getElementById('stmt-version-title') as HTMLInputElement | null)?.value.trim() ?? '';
+  const role = ((document.getElementById('stmt-version-role') as HTMLSelectElement | null)?.value ?? 'contractor') as 'contractor' | 'consultant';
+  const percentRaw = (document.getElementById('stmt-percent') as HTMLInputElement | null)?.value ?? '100';
+  const percentText = Jalali.parseNumberText(percentRaw);
+  if (percentText === null) {
+    setFlash('err', 'درصد کارکرد باید عدد باشد.');
+    render();
+    return;
+  }
+  const st = statementCopy(project);
+  const total = Core.statementGrandTotal(st);
+  const amount = Core.mul(total, Core.div(Core.dec(percentText), Core.dec('100')));
+  project.statementVersions = project.statementVersions ?? [];
+  const version: Core.StatementVersion = {
+    id: Core.newId(),
+    title: title || `صورت‌وضعیت ${project.statementVersions.length + 1}`,
+    role: role === 'consultant' ? 'consultant' : 'contractor',
+    percent: percentText,
+    amount: Core.decText(amount),
+    date: jalaliToday(),
+  };
+  project.statementVersions.unshift(version);
+  touch(project);
+  setFlash('ok', `نسخه «${version.title}» ذخیره شد.`);
   render();
 }
 
@@ -1409,9 +1762,18 @@ function handleClick(event: Event): void {
   if (action === 'view') {
     const openId = button.dataset.open;
     if (openId) store.activeId = openId;
+    const report = button.dataset.report;
+    if (report) {
+      reportKind = report;
+      reportPreview = '';
+    }
     view = button.dataset.view ?? 'home';
     saveStore();
     render();
+    return;
+  }
+  if (action === 'export-backup') {
+    exportBackup();
     return;
   }
   if (action === 'load-sample') {
@@ -1513,6 +1875,17 @@ function handleClick(event: Event): void {
     render();
     return;
   }
+  if (action === 'save-statement-version') {
+    saveStatementVersion();
+    return;
+  }
+  if (action === 'remove-statement-version') {
+    const id = button.dataset.id;
+    project.statementVersions = (project.statementVersions ?? []).filter((v) => v.id !== id);
+    touch(project);
+    render();
+    return;
+  }
   if (action === 'preview-report') {
     reportPreview = buildReportHtml(project, reportKind);
     render();
@@ -1539,6 +1912,33 @@ function handleChange(event: Event): void {
     store.activeId = target.value;
     saveStore();
     render();
+    return;
+  }
+  if (target.id === 'setting-payakar') {
+    settings.applyPayaKar = isCheckbox;
+    saveSettings();
+    setFlash('ok', isCheckbox ? 'محاسبه مصالح پای کار روشن شد.' : 'محاسبه مصالح پای کار خاموش شد.');
+    render();
+    return;
+  }
+  if (target.dataset.branchToggle !== undefined) {
+    const project = store.projects.find((p) => p.id === target.dataset.id);
+    if (!project) return;
+    const branch = target.dataset.branch ?? '';
+    const set = new Set(projectBranches(project));
+    if (isCheckbox) set.add(branch);
+    else set.delete(branch);
+    if (set.size === 0) {
+      set.add('abnieh');
+      setFlash('err', 'دست‌کم یک رشته باید روشن بماند.');
+    }
+    project.branches = BRANCHES.map((b) => b.id).filter((id) => set.has(id));
+    touch(project);
+    render();
+    return;
+  }
+  if (target.id === 'backup-file') {
+    importBackup(target as HTMLInputElement);
     return;
   }
   if (target.id === 'report-kind') {
@@ -1684,6 +2084,7 @@ function handleKeydown(event: KeyboardEvent): void {
 // ---------------------------------------------------------------------------
 
 async function boot(): Promise<void> {
+  loadSettings();
   loadStore();
   await loadData();
   document.addEventListener('click', handleClick);

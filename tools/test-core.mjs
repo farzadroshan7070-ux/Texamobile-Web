@@ -7,6 +7,7 @@ import {
   statementWorkBase, statementGrandTotal, projectGrandTotal,
   baseAmount, decText, validateProject, factorFor,
   newSubrow, subrowAmount, rowQuantity, rowFromItem, chapterKeyFor,
+  Settings, setApplyPayaKar,
 } from '../src/core.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -35,7 +36,14 @@ check('estimate chapter 19', decText(chapters.find((c) => c.chapter === '19').fi
 check('estimate grand total', decText(totals.grandTotal), '216839406070');
 check('equipment total', decText(totals.equipmentTotal), '0');
 
+// PayaKar switch is off by default: statement equals estimate (no payaKar deduction).
+check('payaKar default off', Settings.applyPayaKar, 'false');
 project.section = 'statement';
+check('statement total with payaKar off', decText(statementGrandTotal(project)), '216839406070');
+check('statement chapters with payaKar off', decText(bookletsTotals(project).chaptersTotal), '216839406070');
+
+// Turn payaKar on: the old behaviour (70% reduction on appendix-1 rows in statement).
+setApplyPayaKar(true);
 const stChapters = chapterTotals(project);
 const stTotals = bookletsTotals(project);
 check('statement chapters total', decText(stTotals.chaptersTotal), '210736675270');
@@ -78,6 +86,12 @@ check('statement work base before adjustment', decText(statementWorkBase(p3)), '
 check('statement grand total with adjustment', decText(statementGrandTotal(p3)), '324');
 check('project grand total with adjustment', decText(projectGrandTotal(p3)), '324');
 check('estimate grand total unchanged', decText(projectGrandTotal({ ...p3, section: 'estimate' })), '300');
+// With payaKar off the appendix row keeps its full price and gets the normal adjustment factor.
+setApplyPayaKar(false);
+check('adjusted statement total with payaKar off', decText(statementTotal(p3)), '405');
+check('statement grand total with payaKar off', decText(statementGrandTotal(p3)), '405');
+check('estimate grand total with payaKar off', decText(projectGrandTotal({ ...p3, section: 'estimate' })), '300');
+setApplyPayaKar(true);
 
 // dimension subrows (ریز متره): count × length × width × height, quantity = sum of subrows
 const emptySub = newSubrow();

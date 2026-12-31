@@ -91,6 +91,24 @@ export interface ContractInfo {
   subjectToAdjustment: boolean;
 }
 
+export interface StatementVersion {
+  id: string;
+  title: string;
+  role: 'contractor' | 'consultant';
+  percent: string;
+  amount: string;
+  date: string;
+}
+
+/** Global app settings. applyPayaKar is off by default to avoid mistakes. */
+export const Settings = {
+  applyPayaKar: false,
+};
+
+export function setApplyPayaKar(value: boolean): void {
+  Settings.applyPayaKar = Boolean(value);
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -98,6 +116,7 @@ export interface Project {
   section: 'estimate' | 'proposal' | 'statement';
   baseYear: number;
   branch: string;
+  branches?: string[];
   createdAt: string;
   updatedAt: string;
   contract: ContractInfo;
@@ -105,6 +124,7 @@ export interface Project {
   rows: Row[];
   manualChapterAmounts: Record<string, string>;
   adjustment: Adjustment;
+  statementVersions?: StatementVersion[];
   appendixChapterOverrides: Record<string, string>;
   sampleQuantities: boolean;
 }
@@ -268,7 +288,7 @@ export const EquipmentChapter = {
 };
 
 export function sectionAppliesPayaKar(project: Pick<Project, 'section'>): boolean {
-  return project.section === 'statement';
+  return Settings.applyPayaKar && project.section === 'statement';
 }
 
 // ---------------------------------------------------------------------------
@@ -345,7 +365,7 @@ export function adjustedAmount(project: Project, row: Row): bigint {
 /** Statement amount: payaKar rows get payaKarFactor (ADR-0017) after adjustment (ADR-0018). */
 export function statementAmount(project: Project, row: Row): bigint {
   const adjusted = adjustedAmount(project, row);
-  if (!AppendixMatching.isPayaKar(row)) return adjusted;
+  if (!Settings.applyPayaKar || !AppendixMatching.isPayaKar(row)) return adjusted;
   return mul(adjusted, dec(project.coefficients.payaKarFactor || '0.70'));
 }
 
@@ -758,6 +778,7 @@ export function createProject(name: string): Project {
     section: 'estimate',
     baseYear: 1404,
     branch: 'abnieh',
+    branches: ['abnieh', 'mechanic', 'barghi'],
     createdAt: now,
     updatedAt: now,
     contract: defaultContract(),
@@ -765,6 +786,7 @@ export function createProject(name: string): Project {
     rows: [],
     manualChapterAmounts: {},
     adjustment: defaultAdjustment(),
+    statementVersions: [],
     appendixChapterOverrides: {},
     sampleQuantities: false,
   };
