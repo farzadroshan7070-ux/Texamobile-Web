@@ -7,7 +7,8 @@ import {
   statementWorkBase, statementGrandTotal, projectGrandTotal,
   baseAmount, decText, validateProject, factorFor,
   newSubrow, subrowAmount, rowQuantity, rowFromItem, chapterKeyFor,
-  Settings, setApplyPayaKar,
+  Settings, setApplyPayaKar, grossTotal, workshopAmount, referencedCodes,
+  statementPercentAmount,
 } from '../src/core.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -165,5 +166,53 @@ check('mixed chapter keys', mixChapters.map((c) => c.chapter).join('|'), 'E12|M0
 check('mixed estimate total', decText(bookletsTotals(mix).grandTotal), '6620000');
 check('mechanic row keeps branch', bookletsTotals(mix).chaptersTotal, 6620000000000000000n);
 check('row branch copied', mechRow.branch, 'mechanic');
+
+// --- new features (v13) ---
+// Manual quantity wins over dimensions when typed directly.
+const manualRow = { ...dimRow, quantity: '100', quantityMode: 'manual' };
+check('manual quantity overrides dimensions', decText(rowQuantity(manualRow)), '100');
+const dimsRow = { ...dimRow, quantityMode: 'dimensions' };
+check('dimensions quantity still calculated', decText(rowQuantity(dimsRow)), '23');
+
+// Gross total (no coefficients) vs grand total (with coefficients).
+const p6 = createProject('gross');
+p6.coefficients.listFactor = '1.25';
+p6.coefficients.regionFactor = '1.1';
+p6.rows = [
+  { id: 'g1', code: '080101', title: 'کار', unit: 'مترمکعب', chapter: '08', group: '01', rowKind: 'base', pricing: 'unit', unitPrice: '100', appendix: false, quantity: '2', isPayaKar: false, noAdjustment: false },
+  { id: 'g2', code: '080102', title: 'اضافه‌بها', unit: 'مترمکعب', chapter: '08', group: '01', rowKind: 'plus', pricing: 'unit', unitPrice: '10', appendix: false, quantity: '2', isPayaKar: false, noAdjustment: false },
+];
+check('gross total without coefficients', decText(grossTotal(p6)), '220');
+const gTotals = bookletsTotals(p6);
+check('grand total with coefficients', decText(gTotals.grandTotal), '302.5');
+check('workshop off by default', decText(workshopAmount(p6)) + '|' + decText(gTotals.workshopTotal), '0|0');
+check('default contract workshop off', p6.contract.workshopEnabled, 'false');
+
+// Workshop 4% mode: 4% of the grand total after coefficients.
+const p7 = createProject('workshop');
+p7.coefficients.listFactor = '1.25';
+p7.coefficients.regionFactor = '1.1';
+p7.rows = p6.rows;
+p7.contract.workshopEnabled = true;
+p7.contract.workshopMode = 'percent';
+check('workshop 4 percent', decText(workshopAmount(p7)), '12.1');
+check('grand total includes workshop', decText(bookletsTotals(p7).grandTotal), '314.6');
+// Fixed amount mode.
+p7.contract.workshopMode = 'fixed';
+p7.contract.workshopAmount = '50';
+check('workshop fixed amount', decText(workshopAmount(p7)), '50');
+check('grand total includes fixed workshop', decText(bookletsTotals(p7).grandTotal), '352.5');
+// Statement: workshop is applied in proportion to the work percent.
+p7.section = 'statement';
+setApplyPayaKar(false);
+const p7st = { ...p7, section: 'statement' };
+check('statement total with workshop', decText(statementGrandTotal(p7st)), '270');
+const p7half = { ...p7st, statementPercent: '50' };
+check('statement total at 50 percent', decText(statementPercentAmount(p7half, statementGrandTotal(p7half))), '135');
+check('statement workshop at 50 percent', decText(statementPercentAmount(p7half, workshopAmount(p7half))), '25');
+
+// Related plus/minus codes parsed from titles.
+check('referenced codes from title', referencedCodes('کسربها به ردیف های۰۱۰۵۰۲، ۰۱۰۵۰۳ و۰۱۰۵۰۵').join('|'), '010502|010503|010505');
+check('referenced codes skip self', referencedCodes('اضافه بها به ردیف 010121', '010121').join('|'), '');
 
 process.exit(failed ? 1 : 0);

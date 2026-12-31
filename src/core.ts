@@ -43,6 +43,8 @@ export interface Row extends ItemRow {
   id: string;
   quantity: string; // decimal text
   subrows?: MeasurementSubrow[]; // dimension table (طول × عرض × ارتفاع); when present, quantity = sum of subrows
+  quantityMode?: 'dimensions' | 'manual'; // 'manual' = user typed the final quantity, dimensions are ignored
+  parentRowId?: string; // dependent plus/minus row linked to a base row
   isPayaKar: boolean;
   noAdjustment: boolean;
   branch?: string;
@@ -89,6 +91,10 @@ export interface ContractInfo {
   startDate: string;
   endDate: string;
   subjectToAdjustment: boolean;
+  // تجهیز و برچیدن کارگاه: off by default. 'percent' = 4% of the grand total, 'fixed' = free amount.
+  workshopEnabled: boolean;
+  workshopMode: 'percent' | 'fixed';
+  workshopAmount: string;
 }
 
 export interface StatementVersion {
@@ -124,6 +130,7 @@ export interface Project {
   rows: Row[];
   manualChapterAmounts: Record<string, string>;
   adjustment: Adjustment;
+  statementPercent?: string; // درصد کارکرد صورت‌وضعیت (پیش‌فرض 100)
   statementVersions?: StatementVersion[];
   appendixChapterOverrides: Record<string, string>;
   sampleQuantities: boolean;
@@ -336,15 +343,17 @@ export function newSubrow(): MeasurementSubrow {
   return { id: newId(), count: '1', length: '', width: '', height: '1' };
 }
 
-/** Row quantity: sum of the dimension table when it exists, else the manual quantity. */
+/** Row quantity: sum of the dimension table when it exists and is active, else the manual quantity. */
 export function rowQuantity(row: Row): bigint {
-  if (row.subrows && row.subrows.length > 0) return subrowsTotal(row.subrows);
+  if (row.quantityMode !== 'manual' && row.subrows && row.subrows.length > 0) return subrowsTotal(row.subrows);
   return safeDec(row.quantity);
 }
 
-/** Keep row.quantity in sync with the dimension table. */
+/** Keep row.quantity in sync with the dimension table (manual quantity is kept as typed). */
 export function syncRowQuantity(row: Row): void {
-  if (row.subrows && row.subrows.length > 0) row.quantity = decText(subrowsTotal(row.subrows));
+  if (row.quantityMode !== 'manual' && row.subrows && row.subrows.length > 0) {
+    row.quantity = decText(subrowsTotal(row.subrows));
+  }
 }
 
 export function baseAmount(row: Row): bigint {
@@ -552,6 +561,7 @@ export interface BookletTotals {
   chaptersTotal: bigint;
   equipmentTotal: bigint;
   adjustmentNet: bigint;
+  workshopTotal: bigint;
   grandTotal: bigint;
 }
 
@@ -618,7 +628,7 @@ export function chapterTotals(project: Project): ChapterTotal[] {
   });
 }
 
-export function bookletsTotals(project: Project): BookletTotals {
+function preWorkshopTotals(project: Project): { total: bigint; equipment: bigint; netAdjustment: bigint; base: bigint } {
   const chapters = chapterTotals(project);
   const total = chapters.reduce((a, c) => a + c.final, 0n);
   const equipmentRows = sum(
@@ -631,12 +641,48 @@ export function bookletsTotals(project: Project): BookletTotals {
   );
   const equipment = equipmentRows + equipmentManual;
   const netAdjustment = adjustmentNet(project);
+  return { total, equipment, netAdjustment, base: total + equipment + netAdjustment };
+}
+
+/** تجهیز و برچیدن کارگاه: 4% of the full grand total, or a fixed amount. Off by default. */
+function workshopFor(project: Project, preGrand: bigint): bigint {
+  const c = project.contract;
+  if (!c || !c.workshopEnabled) return 0n;
+  if (c.workshopMode === 'fixed') {
+    try {
+      return dec(c.workshopAmount || '0');
+    } catch {
+      return 0n;
+    }
+  }
+  return mul(preGrand, dec('0.04'));
+}
+
+export function workshopAmount(project: Project): bigint {
+  return workshopFor(project, preWorkshopTotals(project).base);
+}
+
+/** Gross total before coefficients: raw row amounts (normal + plus + minus + star + factorial) + equipment. */
+export function grossTotal(project: Project): bigint {
+  const chapters = chapterTotals(project);
+  const chaptersGross = chapters.reduce(
+    (a, c) => a + (c.isManual ? c.final : c.normal + c.plus + c.minus + c.star + c.factorial + c.payaKar),
+    0n
+  );
+  const equipment = preWorkshopTotals(project).equipment;
+  return chaptersGross + equipment;
+}
+
+export function bookletsTotals(project: Project): BookletTotals {
+  const pre = preWorkshopTotals(project);
+  const workshop = workshopFor(project, pre.base);
   return {
-    total: total + equipment,
-    chaptersTotal: total,
-    equipmentTotal: equipment,
-    adjustmentNet: netAdjustment,
-    grandTotal: total + equipment + netAdjustment,
+    total: pre.total + pre.equipment,
+    chaptersTotal: pre.total,
+    equipmentTotal: pre.equipment,
+    adjustmentNet: pre.netAdjustment,
+    workshopTotal: workshop,
+    grandTotal: pre.base + workshop,
   };
 }
 
@@ -669,14 +715,43 @@ export function statementWorkBase(project: Project): bigint {
   return statementTotal(base);
 }
 
-/** Statement grand total: adjusted chapter rows + equipment chapters + manual adjustment lines. */
+/** Statement grand total at 100%: adjusted chapter rows + equipment chapters + manual adjustment lines + workshop. */
 export function statementGrandTotal(project: Project): bigint {
   const st: Project = { ...project, section: 'statement' };
   const totals = bookletsTotals(st);
   const chaptersPart = sum(
     project.rows.filter((r) => !EquipmentChapter.isEquipment(r.chapter)).map((r) => statementAmount(st, r))
   );
-  return chaptersPart + totals.equipmentTotal + totals.adjustmentNet;
+  return chaptersPart + totals.equipmentTotal + totals.adjustmentNet + workshopAmount(st);
+}
+
+/** Statement work percent (0..100), stored per project as text. */
+export function statementPercentValue(project: Project): bigint {
+  const raw = project.statementPercent;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return dec('100');
+  try {
+    const v = dec(raw);
+    return v < 0n ? 0n : v;
+  } catch {
+    return dec('100');
+  }
+}
+
+/** Scale a full (100%) amount by the statement work percent. */
+export function statementPercentAmount(project: Project, full: bigint): bigint {
+  return mul(full, div(statementPercentValue(project), dec('100')));
+}
+
+/** Codes of other items mentioned in a plus/minus title (e.g. «اضافه بها به ردیف ۰۱۰۱۲۱»). */
+export function referencedCodes(title: string, selfCode = ''): string[] {
+  const text = Jalali.normalizeDigits(String(title ?? ''));
+  const out = new Set<string>();
+  for (const match of text.matchAll(/[0-9]{5,6}/g)) {
+    let code = match[0];
+    if (code.length === 5) code = '0' + code;
+    if (code !== selfCode) out.add(code);
+  }
+  return Array.from(out);
 }
 
 /** Grand total for cards and reports: adjusted statement total when adjustment is on, else booklets grand total. */
@@ -766,6 +841,9 @@ export function defaultContract(): ContractInfo {
     startDate: '',
     endDate: '',
     subjectToAdjustment: false,
+    workshopEnabled: false,
+    workshopMode: 'percent',
+    workshopAmount: '0',
   };
 }
 
@@ -786,6 +864,7 @@ export function createProject(name: string): Project {
     rows: [],
     manualChapterAmounts: {},
     adjustment: defaultAdjustment(),
+    statementPercent: '100',
     statementVersions: [],
     appendixChapterOverrides: {},
     sampleQuantities: false,
