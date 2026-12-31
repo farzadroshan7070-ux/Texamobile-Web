@@ -6,7 +6,7 @@ import {
   createProject, createSampleProject, chapterTotals, bookletsTotals, statementTotal,
   statementWorkBase, statementGrandTotal, projectGrandTotal,
   baseAmount, decText, validateProject, factorFor,
-  newSubrow, subrowAmount, rowQuantity, rowFromItem,
+  newSubrow, subrowAmount, rowQuantity, rowFromItem, chapterKeyFor,
 } from '../src/core.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -120,5 +120,36 @@ check('clearing coefficients returns to 1', decText(chapterTotals(p5)[0].final),
 
 // empty project is valid
 check('validate empty', validateProject(createProject('x')), 'null');
+
+// Branch packages: mechanical (M chapters) and electrical (E chapters) stay separate from abnieh chapters.
+function loadBranch(branch) {
+  const raw = JSON.parse(fs.readFileSync(path.join(here, '..', `public/data/rows-1404.${branch}.json`), 'utf8'));
+  return raw.map((r) => ({
+    code: r[0], title: r[1], unit: r[2], chapter: chapterKeyFor(branch, r[3]), group: r[4],
+    rowKind: r[5], pricing: r[6], unitPrice: String(r[7]), appendix: r[8] === 1, branch,
+  }));
+}
+const mechanicItems = loadBranch('mechanic');
+const barghiItems = loadBranch('barghi');
+check('mechanic items', mechanicItems.length, 1113);
+check('barghi items', barghiItems.length, 1521);
+check('all items total', items.length + mechanicItems.length + barghiItems.length, 4199);
+check('mechanic chapter key', chapterKeyFor('mechanic', '01'), 'M01');
+check('barghi chapter key', chapterKeyFor('barghi', '12'), 'E12');
+check('abnieh chapter key unchanged', chapterKeyFor('abnieh', '01'), '01');
+check('mechanic units clean', mechanicItems.filter((i) => /[0-9۰-۹]/.test(i.unit)).length, 0);
+const mechRow = rowFromItem(mechanicItems.find((i) => i.code === '010101'), 0, false);
+mechRow.quantity = '2';
+delete mechRow.subrows;
+const elecRow = rowFromItem(barghiItems.find((i) => i.code === '120101'), 1, false);
+elecRow.quantity = '3';
+delete elecRow.subrows;
+const mix = createProject('mixed booklets');
+mix.rows = [mechRow, elecRow];
+const mixChapters = chapterTotals(mix);
+check('mixed chapter keys', mixChapters.map((c) => c.chapter).join('|'), 'E12|M01');
+check('mixed estimate total', decText(bookletsTotals(mix).grandTotal), '6620000');
+check('mechanic row keeps branch', bookletsTotals(mix).chaptersTotal, 6620000000000000000n);
+check('row branch copied', mechRow.branch, 'mechanic');
 
 process.exit(failed ? 1 : 0);

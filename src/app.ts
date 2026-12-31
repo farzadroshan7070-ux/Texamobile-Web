@@ -2,8 +2,14 @@ import * as Core from './core.ts';
 import * as Jalali from './jalali.ts';
 
 const STORE_KEY = 'texamobile-web-v1';
-const ROWS_KEY = 'texamobile-web-rows-v1';
-const PKG_KEY = 'texamobile-web-pkg-v1';
+const ROWS_KEY = 'texamobile-web-rows-v2';
+const PKG_KEY = 'texamobile-web-pkgs-v2';
+
+const BRANCHES = [
+  { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
+  { id: 'mechanic', label: 'فهرست بهای تأسیسات مکانیکی ۱۴۰۴' },
+  { id: 'barghi', label: 'فهرست بهای تأسیسات برقی ۱۴۰۴' },
+] as const;
 
 interface Store {
   projects: Core.Project[];
@@ -24,8 +30,10 @@ interface PkgMeta {
 }
 
 let store: Store = { projects: [], activeId: null };
+let rowsByBranch: Record<string, Core.ItemRow[]> = {};
+let selectedBranch: string = 'abnieh';
 let items: Core.ItemRow[] = [];
-let pkg: PkgMeta | null = null;
+let pkgs: PkgMeta[] = [];
 
 let view = 'home';
 let flash: { kind: 'ok' | 'err'; text: string } | null = null;
@@ -91,12 +99,38 @@ function jalaliToday(): string {
 }
 
 function chapterTitle(code: string): string {
-  const found = pkg?.chapters.find((c) => c.code === code);
-  if (found) return found.title;
+  for (const meta of pkgs) {
+    const found = meta.chapters.find((c) => c.code === code);
+    if (found) return found.title;
+  }
   if (code === '41') return 'پیوست ۱ — مصالح پای کار';
   if (code === '42') return 'تجهیز و برچیدن کارگاه';
   if (code === '99') return 'تجهیز و برچیدن کارگاه';
   return 'فصل ' + code;
+}
+
+function branchLabel(branch: string): string {
+  return BRANCHES.find((b) => b.id === branch)?.label ?? branch;
+}
+
+function branchOfRow(row: Core.Row): string {
+  if (row.branch) return row.branch;
+  if (row.chapter.startsWith('M')) return 'mechanic';
+  if (row.chapter.startsWith('E')) return 'barghi';
+  return 'abnieh';
+}
+
+/** Dedup key for rows: branch + code + row kind (the same code exists in different booklets). */
+function rowKey(branch: string, code: string, kind: string): string {
+  return branch + '|' + code + '|' + kind;
+}
+
+function refreshSelectedItems(): void {
+  items = rowsByBranch[selectedBranch] ?? [];
+}
+
+function allItemsCount(): number {
+  return BRANCHES.reduce((n, b) => n + (rowsByBranch[b.id]?.length ?? 0), 0);
 }
 
 function activeProject(): Core.Project | null {
@@ -138,76 +172,98 @@ function setFlash(kind: 'ok' | 'err', text: string): void {
 // Data loading
 // ---------------------------------------------------------------------------
 
-function rowsToItems(rows: unknown[]): Core.ItemRow[] {
+function rowsToItems(rows: unknown[], branch: string): Core.ItemRow[] {
   return rows.map((raw) => {
     const r = raw as [string, string, string, string, string, string, string, number, number];
     return {
       code: String(r[0]),
       title: String(r[1]),
       unit: String(r[2]),
-      chapter: String(r[3]),
+      chapter: Core.chapterKeyFor(branch, String(r[3])),
       group: String(r[4]),
       rowKind: (r[5] as Core.RowKind) || 'base',
       pricing: (r[6] as Core.Pricing) || 'unit',
       unitPrice: String(r[7] ?? 0),
       appendix: Number(r[8]) === 1,
+      branch,
     };
   });
 }
 
 async function loadData(): Promise<void> {
+  let cache: Record<string, unknown[]> = {};
   try {
-    const cached = localStorage.getItem(ROWS_KEY);
-    if (cached) items = rowsToItems(JSON.parse(cached));
+    const raw = localStorage.getItem(ROWS_KEY);
+    if (raw) cache = JSON.parse(raw) ?? {};
   } catch {
-    items = [];
+    cache = {};
   }
-  if (items.length === 0) {
+  let rowsChanged = false;
+  for (const b of BRANCHES) {
+    const cachedRows = cache[b.id];
+    if (Array.isArray(cachedRows) && cachedRows.length > 0) {
+      rowsByBranch[b.id] = rowsToItems(cachedRows, b.id);
+      continue;
+    }
+    rowsByBranch[b.id] = [];
     try {
-      const res = await fetch('./data/rows-1404.abnieh.json');
+      const res = await fetch(`./data/rows-1404.${b.id}.json`);
       if (res.ok) {
         const raw = await res.json();
-        localStorage.setItem(ROWS_KEY, JSON.stringify(raw));
-        items = rowsToItems(raw);
+        cache[b.id] = raw;
+        rowsByBranch[b.id] = rowsToItems(raw, b.id);
+        rowsChanged = true;
       }
     } catch {
       /* offline first load: no data */
     }
   }
-  try {
-    const cachedPkg = localStorage.getItem(PKG_KEY);
-    if (cachedPkg) pkg = JSON.parse(cachedPkg) as PkgMeta;
-  } catch {
-    pkg = null;
-  }
-  if (!pkg) {
+  if (rowsChanged) {
     try {
-      const [pkgRes, catRes] = await Promise.all([
-        fetch('./data/1404.abnieh.json'),
-        fetch('./data/catalog.json'),
-      ]);
-      if (pkgRes.ok) {
-        const rawPkg = await pkgRes.json();
-        let checksum = '';
-        if (catRes.ok) {
-          const cat = await catRes.json();
-          checksum = cat?.packages?.[0]?.checksum ?? '';
-        }
+      localStorage.setItem(ROWS_KEY, JSON.stringify(cache));
+    } catch {
+      /* ignore quota */
+    }
+  }
+  refreshSelectedItems();
+
+  try {
+    const cachedPkgs = localStorage.getItem(PKG_KEY);
+    if (cachedPkgs) pkgs = JSON.parse(cachedPkgs) as PkgMeta[];
+  } catch {
+    pkgs = [];
+  }
+  if (!Array.isArray(pkgs) || pkgs.length === 0) {
+    pkgs = [];
+    try {
+      const catRes = await fetch('./data/catalog.json');
+      const cat = catRes.ok ? await catRes.json() : null;
+      const entries: any[] = cat?.packages ?? [];
+      for (const entry of entries) {
+        const file = entry.file ?? `${entry.packageId}.json`;
+        const res = await fetch(`./data/${file}`);
+        if (!res.ok) continue;
+        const rawPkg = await res.json();
         const records: any[] = rawPkg.records ?? [];
-        pkg = {
-          packageId: rawPkg.packageId ?? '1404.abnieh',
+        const branch = String(rawPkg.branch ?? entry.branch ?? 'abnieh');
+        pkgs.push({
+          packageId: rawPkg.packageId ?? entry.packageId ?? '1404.abnieh',
           baseYear: rawPkg.baseYear ?? 1404,
-          branch: rawPkg.branch ?? 'abnieh',
+          branch,
           dataVersion: rawPkg.dataVersion ?? '',
           publishedAt: rawPkg.publishedAt ?? '',
           source: rawPkg.source ?? { name: '', url: '', license: '', trust: '' },
           attribution: rawPkg.attribution ?? '',
-          chapters: records.filter((r) => r.kind === 'chapter').map((r) => ({ code: String(r.attributes?.code ?? ''), title: String(r.attributes?.title ?? '') })),
+          chapters: records
+            .filter((r) => r.kind === 'chapter')
+            .map((r) => ({ code: Core.chapterKeyFor(branch, String(r.attributes?.code ?? '')), title: String(r.attributes?.title ?? '') })),
           booklets: records.filter((r) => r.kind === 'booklet').map((r) => ({ code: String(r.attributes?.code ?? ''), title: String(r.attributes?.title ?? '') })),
-          checksum,
-        };
+          checksum: entry.checksum ?? '',
+        });
+      }
+      if (pkgs.length > 0) {
         try {
-          localStorage.setItem(PKG_KEY, JSON.stringify(pkg));
+          localStorage.setItem(PKG_KEY, JSON.stringify(pkgs));
         } catch {
           /* ignore quota */
         }
@@ -268,7 +324,7 @@ function homeView(): string {
   return `
     <div class="card hero">
       <h1>تکسا موبایل — نسخه وب آزمایشی</h1>
-      <p>متره، برآورد و صورت‌وضعیت با بسته ۱۴۰۴ ابنیه (${items.length || 1565} ردیف). بدون نصب، بدون Apple ID، بدون VPN. مناسب تست سریع در Safari.</p>
+      <p>متره، برآورد و صورت‌وضعیت با فهرست‌های ۱۴۰۴: ابنیه، تأسیسات مکانیکی و تأسیسات برقی (${allItemsCount() || 4199} ردیف). بدون نصب، بدون Apple ID، بدون VPN. مناسب تست سریع در Safari.</p>
       <div class="row">
         <button class="hero-btn" data-action="load-sample">${hasSample ? 'ساخت دوباره پروژه نمونه ۱۴۰۴' : 'بارگذاری پروژه نمونه ۱۴۰۴'}</button>
         <button class="hero-btn" data-action="view" data-view="guide">راهنمای تست</button>
@@ -400,14 +456,14 @@ function filteredItems(): Core.ItemRow[] {
 function searchResultsHtml(): string {
   const results = filteredItems();
   if (!Jalali.normalizeDigits(searchQuery).trim()) {
-    return `<p class="muted" style="font-size:12px">کد یا بخشی از شرح را بنویس (مثلاً 080101 یا بتن). از ${items.length} ردیف بسته ۱۴۰۴ ابنیه جستجو می‌شود.</p>`;
+    return `<p class="muted" style="font-size:12px">کد یا بخشی از شرح را بنویس (مثلاً 080101 یا بتن). از ${items.length} ردیف «${esc(branchLabel(selectedBranch))}» جستجو می‌شود.</p>`;
   }
   if (results.length === 0) return '<p class="muted">ردیفی پیدا نشد.</p>';
   const project = activeProject();
-  const existing = new Set(project?.rows.map((r) => r.code + '|' + r.rowKind) ?? []);
+  const existing = new Set(project?.rows.map((r) => rowKey(branchOfRow(r), r.code, r.rowKind)) ?? []);
   return results
     .map((item) => {
-      const added = existing.has(item.code + '|' + item.rowKind);
+      const added = existing.has(rowKey(item.branch ?? 'abnieh', item.code, item.rowKind));
       const kindBadge = item.rowKind === 'minus' ? '<span class="badge minus">کسربها</span>' : item.rowKind === 'plus' ? '<span class="badge plus">اضافه‌بها</span>' : `<span class="badge">${esc(item.chapter)}</span>`;
       const starBadge = item.pricing === 'star' ? ' <span class="badge star">ستاره‌دار</span>' : '';
       return `<div class="result-row">
@@ -523,10 +579,10 @@ function itemLookupHtml(): string {
       starts.length ? `<small>شماره‌های نزدیک: ${starts.map((i) => `<span class="num">${esc(i.code)}</span>`).join(' · ')}</small>` : ''
     }`;
   }
-  const existing = new Set(project?.rows.map((r) => r.code + '|' + r.rowKind) ?? []);
+  const existing = new Set(project?.rows.map((r) => rowKey(branchOfRow(r), r.code, r.rowKind)) ?? []);
   return matches
     .map((item) => {
-      const added = existing.has(item.code + '|' + item.rowKind);
+      const added = existing.has(rowKey(item.branch ?? 'abnieh', item.code, item.rowKind));
       const kindBadge = item.rowKind === 'minus' ? '<span class="badge minus">کسربها</span>' : item.rowKind === 'plus' ? '<span class="badge plus">اضافه‌بها</span>' : '';
       const starBadge = item.pricing === 'star' ? '<span class="badge star">ستاره‌دار</span>' : '';
       const priceText = item.pricing === 'star' ? 'بدون بها' : money(Core.dec(item.unitPrice)) + ' ریال';
@@ -558,15 +614,15 @@ function rowsView(project: Core.Project): string {
     <div class="card">
       <h2>انتخاب فهرست بها و افزودن آیتم</h2>
       <div class="grid">
-        <div>${field('فهرست بها', `<select id="price-list"><option value="1404.abnieh" selected>فهرست بهای ابنیه ۱۴۰۴ (۱۵۶۵ ردیف)</option></select>`)}</div>
+        <div>${field('فهرست بها', `<select id="price-list">${BRANCHES.map((b) => `<option value="${b.id}" ${b.id === selectedBranch ? 'selected' : ''}>${esc(b.label)} (${(rowsByBranch[b.id]?.length ?? 0).toLocaleString('fa-IR')} ردیف)</option>`).join('')}</select>`)}</div>
         <div>${field('شماره آیتم', `<input id="item-code" class="num" value="${esc(itemCodeQuery)}" placeholder="مثلاً 080101" inputmode="numeric" autocomplete="off" />`)}</div>
       </div>
       <div id="item-lookup-result" style="margin-top:8px">${itemLookupHtml()}</div>
-      <small>شماره آیتم را بنویس؛ شرح، واحد و بهای واحد همان آیتم بالا می‌آید. مقدار را وارد کن و «افزودن به صورت‌وضعیت» را بزن. فعلاً فقط فهرست بهای ابنیه ۱۴۰۴ بارگذاری شده است.</small>
+      <small>شماره آیتم را بنویس؛ شرح، واحد و بهای واحد همان آیتم بالا می‌آید. مقدار را وارد کن و «افزودن به صورت‌وضعیت» را بزن. سه فهرست ۱۴۰۴ بارگذاری شده است: ابنیه، تأسیسات مکانیکی و تأسیسات برقی. فهرست را از خانه بالا عوض کن.</small>
     </div>
 
     <div class="card">
-      <h2>جستجو و افزودن ردیف از بسته ۱۴۰۴</h2>
+      <h2>جستجو و افزودن ردیف از ${esc(branchLabel(selectedBranch))}</h2>
       <input id="item-search" placeholder="جستجو در ${items.length} ردیف: کد یا شرح (مثلاً 080101 یا بتن)" value="${esc(searchQuery)}" autocomplete="off" />
       <div id="search-results" style="margin-top:8px">${resultsHtml}</div>
     </div>
@@ -787,7 +843,7 @@ function statementView(project: Core.Project): string {
 function reportHead(project: Core.Project, title: string): string {
   return `<div class="report-head">
     <h1>${esc(title)}</h1>
-    <div class="meta">${esc(project.name)} · ${esc(sectionLabel(project.section))} · سال ${project.baseYear} · بسته ${esc(pkg?.packageId ?? '1404.abnieh')}</div>
+    <div class="meta">${esc(project.name)} · ${esc(sectionLabel(project.section))} · سال ${project.baseYear} · فهرست‌ها: ${esc(pkgs.map((p) => branchLabel(p.branch)).join('، ') || 'ابنیه ۱۴۰۴')}</div>
     <div class="meta">تاریخ چاپ: ${esc(jalaliToday())}</div>
     ${project.contract.title ? `<div class="meta">پیمان: ${esc(project.contract.title)} · کارفرما: ${esc(project.contract.employer)} · پیمانکار: ${esc(project.contract.contractor)}</div>` : ''}
   </div>`;
@@ -844,7 +900,7 @@ function buildReportHtml(project: Core.Project, kind: string): string {
     parts.push(`<table><thead><tr><th>#</th><th>کد</th><th>شرح</th><th>واحد</th><th>مقدار</th><th>بهای واحد</th><th>مبلغ (ریال)</th></tr></thead><tbody>${rows}</tbody></table>`);
   }
   parts.push(`<div class="signatures"><div>مهر و امضای پیمانکار</div><div>مهر و امضای مشاور</div><div>مهر و امضای کارفرما</div></div>`);
-  parts.push(`<div class="meta" style="margin-top:10pt;font-size:9pt">تولیدشده با نسخه وب آزمایشی تکسا موبایل — داده ۱۴۰۴ ابنیه (منبع غیررسمی imetre.ir). این خروجی جایگزین نسخه iOS یا اسناد رسمی نیست.</div>`);
+  parts.push(`<div class="meta" style="margin-top:10pt;font-size:9pt">تولیدشده با نسخه وب آزمایشی تکسا موبایل — داده ۱۴۰۴ ابنیه، تأسیسات مکانیکی و تأسیسات برقی (منبع غیررسمی imetre.ir). این خروجی جایگزین نسخه iOS یا اسناد رسمی نیست.</div>`);
   return parts.join('');
 }
 
@@ -879,48 +935,58 @@ function reportsView(project: Core.Project): string {
 // ---------------------------------------------------------------------------
 
 function dataView(): string {
-  const starCount = items.filter((i) => i.pricing === 'star').length;
-  const minusCount = items.filter((i) => i.rowKind === 'minus').length;
-  const plusCount = items.filter((i) => i.rowKind === 'plus').length;
-  const appendixCount = items.filter((i) => i.appendix).length;
-  const chapterCounts = new Map<string, number>();
-  for (const item of items) chapterCounts.set(item.chapter, (chapterCounts.get(item.chapter) ?? 0) + 1);
-  const chapterRows = (pkg?.chapters ?? [])
-    .map((c) => `<tr><td>${esc(c.code)}</td><td>${esc(c.title)}</td><td class="num">${chapterCounts.get(c.code) ?? 0}</td></tr>`)
-    .join('');
-  const extra = pkg?.booklets?.map((b) => `<li>دفترچه ${esc(b.code)}: ${esc(b.title)}</li>`).join('') ?? '';
-  return `
+  if (pkgs.length === 0) {
+    return `
     <div class="card">
-      <h2>داده پایه — بسته ۱۴۰۴ ابنیه</h2>
-      ${!pkg ? '<p class="muted">اطلاعات بسته بارگذاری نشد (برای اولین بار به اینترنت نیاز است).</p>' : ''}
-      <div class="total-line"><span>شناسه بسته</span><span class="num">${esc(pkg?.packageId ?? '1404.abnieh')}</span></div>
-      <div class="total-line"><span>سال / رشته</span><span>${esc(pkg?.baseYear ?? 1404)} / ${esc(pkg?.branch ?? 'abnieh')}</span></div>
-      <div class="total-line"><span>نسخه داده</span><span class="num">${esc(pkg?.dataVersion ?? '')}</span></div>
-      <div class="total-line"><span>تاریخ انتشار</span><span class="num">${esc(pkg?.publishedAt ?? '')}</span></div>
-      <div class="total-line"><span>منبع</span><span>${esc(pkg?.source?.name ?? 'ایمتره (غیررسمی)')}</span></div>
-      <div class="total-line"><span>اعتماد</span><span class="num">${esc(pkg?.source?.trust ?? 'unofficial')}</span></div>
-      <div class="total-line"><span>چک‌سام</span><span class="num" style="font-size:10px">${esc(pkg?.checksum ? pkg.checksum.slice(0, 16) + '…' : '—')}</span></div>
-      ${pkg?.attribution ? `<small>${esc(pkg.attribution)}</small>` : ''}
-      <div class="alert note" style="margin-top:10px">این داده غیررسمی است (imetre.ir + اکسل ثالث). صحت نهایی با منابع رسمی mporg.ir / faragamara.ir است.</div>
-    </div>
+      <h2>داده پایه</h2>
+      <p class="muted">اطلاعات بسته‌ها بارگذاری نشد (برای اولین بار به اینترنت نیاز است).</p>
+    </div>`;
+  }
+  const cards = pkgs
+    .map((meta) => {
+      const branchItems = rowsByBranch[meta.branch] ?? [];
+      const starCount = branchItems.filter((i) => i.pricing === 'star').length;
+      const minusCount = branchItems.filter((i) => i.rowKind === 'minus').length;
+      const plusCount = branchItems.filter((i) => i.rowKind === 'plus').length;
+      const appendixCount = branchItems.filter((i) => i.appendix).length;
+      const chapterCounts = new Map<string, number>();
+      for (const item of branchItems) chapterCounts.set(item.chapter, (chapterCounts.get(item.chapter) ?? 0) + 1);
+      const chapterRows = meta.chapters
+        .map((c) => `<tr><td>${esc(c.code)}</td><td>${esc(c.title)}</td><td class="num">${chapterCounts.get(c.code) ?? 0}</td></tr>`)
+        .join('');
+      const extra = meta.booklets.map((b) => `<li>دفترچه ${esc(b.code)}: ${esc(b.title)}</li>`).join('');
+      return `
     <div class="card">
-      <h2>شمارش ردیف‌ها</h2>
-      <div class="total-line"><span>همه ردیف‌های ابنیه ۱۴۰۴</span><span class="num">${items.length}</span></div>
-      <div class="total-line"><span>ردیف‌های عادی (با بهای واحد)</span><span class="num">${items.length - starCount}</span></div>
+      <h2>داده پایه — ${esc(branchLabel(meta.branch))}</h2>
+      <div class="total-line"><span>شناسه بسته</span><span class="num">${esc(meta.packageId)}</span></div>
+      <div class="total-line"><span>سال / رشته</span><span>${esc(meta.baseYear)} / ${esc(meta.branch)}</span></div>
+      <div class="total-line"><span>نسخه داده</span><span class="num">${esc(meta.dataVersion)}</span></div>
+      <div class="total-line"><span>تاریخ انتشار</span><span class="num">${esc(meta.publishedAt)}</span></div>
+      <div class="total-line"><span>منبع</span><span>${esc(meta.source?.name ?? 'ایمتره (غیررسمی)')}</span></div>
+      <div class="total-line"><span>اعتماد</span><span class="num">${esc(meta.source?.trust ?? 'unofficial')}</span></div>
+      <div class="total-line"><span>چک‌سام</span><span class="num" style="font-size:10px">${esc(meta.checksum ? meta.checksum.slice(0, 16) + '…' : '—')}</span></div>
+      ${meta.attribution ? `<small>${esc(meta.attribution)}</small>` : ''}
+      <div class="total-line" style="margin-top:8px"><span>همه ردیف‌های این فهرست</span><span class="num">${branchItems.length}</span></div>
+      <div class="total-line"><span>ردیف‌های عادی (با بهای واحد)</span><span class="num">${branchItems.length - starCount}</span></div>
       <div class="total-line"><span>ردیف‌های ستاره‌دار (بدون بها)</span><span class="num">${starCount}</span></div>
-      <div class="total-line"><span>اضافه‌بها</span><span class="num">${plusCount}</span></div>
-      <div class="total-line"><span>کسربها (بهای واحد منفی)</span><span class="num">${minusCount}</span></div>
-      <div class="total-line"><span>ردیف‌های پیوست ۱ (مصالح پای کار)</span><span class="num">${appendixCount}</span></div>
+      <div class="total-line"><span>اضافه‌بها / کسربها</span><span class="num">${plusCount} / ${minusCount}</span></div>
+      ${appendixCount > 0 ? `<div class="total-line"><span>ردیف‌های پیوست ۱ (مصالح پای کار)</span><span class="num">${appendixCount}</span></div>` : ''}
       ${extra ? `<small>${extra}</small>` : ''}
-    </div>
-    <div class="card">
-      <h2>فصول بسته</h2>
+      <h3 style="margin-top:12px">فصول این فهرست</h3>
       <div class="table-wrap"><table>
         <thead><tr><th>کد</th><th>عنوان</th><th class="num">تعداد ردیف</th></tr></thead>
         <tbody>${chapterRows || '<tr><td colspan="3" class="muted">اطلاعات فصل‌ها در دسترس نیست.</td></tr>'}</tbody>
       </table></div>
-      <small>فصل ۴۱ (پیوست ۱) در جمع فصل‌ها به فصل مقصد تطبیق می‌شود؛ فصل‌های ۴۲ و ۹۹ (تجهیز و برچیدن) جدا از جمع فصل‌ها هستند.</small>
     </div>`;
+    })
+    .join('');
+  return `
+    <div class="card">
+      <h2>داده پایه — فهرست‌های ۱۴۰۴</h2>
+      <div class="alert note">این داده غیررسمی است (imetre.ir + اکسل ثالث برای ابنیه). صحت نهایی با منابع رسمی mporg.ir / faragamara.ir است.</div>
+      <small>فصل‌های فهرست‌های مکانیکی و برقی با پیشوند M و E از فصل‌های ابنیه جدا شده‌اند تا شماره‌های یکسان قاطی نشوند. فصل ۴۱ (پیوست ۱) در جمع فصل‌ها به فصل مقصد تطبیق می‌شود؛ فصل‌های ۴۲ و ۹۹ (تجهیز و برچیدن) جدا از جمع فصل‌ها هستند.</small>
+    </div>
+    ${cards}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -933,7 +999,7 @@ function guideView(): string {
       <h2>راهنمای تست سریع</h2>
       <ol style="margin:0;padding-inline-start:18px">
         <li>از تب <strong>خانه و پروژه‌ها</strong> دکمه «بارگذاری پروژه نمونه ۱۴۰۴» را بزن. این کار ۱۵۶۵ ردیف بسته ۱۴۰۴ ابنیه را با جدول ابعاد خالی می‌سازد؛ مقدارها صفر و خالی هستند.</li>
-        <li>به تب <strong>ریز متره</strong> برو و در ردیف‌های مورد نیاز پروژه، تعداد، طول، عرض و ارتفاع را پر کن. مقدار هر ردیف خودکار حساب می‌شود.</li>
+        <li>به تب <strong>ریز متره</strong> برو. در خانه «فهرست بها» یکی از سه فهرست ۱۴۰۴ را انتخاب کن: ابنیه، تأسیسات مکانیکی، تأسیسات برقی. با شماره آیتم یا جستجو، ردیف را پیدا کن و به پروژه اضافه کن. بعد تعداد، طول، عرض و ارتفاع را پر کن.</li>
         <li>به تب <strong>ضرایب</strong> برو و ضریب‌های این پروژه (پیشنهادی/فهرست، منطقه‌ای، بالاسری و…) را دستی وارد کن. این بخش برای هر پروژه خالی و جدا است.</li>
         <li>به تب <strong>خلاصه و برگه مالی</strong> برو: جمع کل برآورد از مقدارهای همان ردیف‌ها حساب می‌شود. با دکمه «تبدیل بخش به صورت‌وضعیت» ردیف‌های پای کار پیوست ۱ با ضریب ۰٫۷۰ کم می‌شوند (ADR-0017).</li>
         <li>در <strong>ریز متره</strong> دنبال کد ۴۱۰۲۰۲ (ماسه شسته) بگرد؛ در برآورد در فصل ۰۸ با بهای کامل است و در صورت‌وضعیت با ضریب ۰٫۷۰ در ستون «پای کار» فصل ۰۸ می‌آید.</li>
@@ -955,7 +1021,7 @@ function guideView(): string {
         <li>این نسخه فقط برای تست سریع و نمایش محاسبات است؛ نسخه اصلی iOS (TexaMobile) جدا باقی می‌ماند (ADR-0019).</li>
         <li>داده‌ها در حافظه مرورگر همین گوشی ذخیره می‌شوند. با پاک‌کردن داده‌های سایت یا استفاده از حالت خصوصی Safari پاک می‌شوند.</li>
         <li>کپی/مقایسه/مادر/آنالیز بها/پشتیبان‌گیری در این نسخه نیست.</li>
-        <li>داده ۱۴۰۴ ابنیه غیررسمی است؛ اعتبار نهایی با منابع رسمی است.</li>
+        <li>داده‌های ۱۴۰۴ (ابنیه، تأسیسات مکانیکی، تأسیسات برقی) غیررسمی هستند؛ اعتبار نهایی با منابع رسمی است.</li>
       </ul>
     </div>`;
 }
@@ -1003,7 +1069,7 @@ function render(): void {
         <img class="logo" src="./icons/icon-192.png" alt="" />
         <div>
           <div class="brand">تکسا موبایل</div>
-          <div class="sub">نسخه وب آزمایشی · بسته ۱۴۰۴ ابنیه (${items.length || 1565} ردیف)</div>
+      <div class="sub">نسخه وب آزمایشی · فهرست‌های ۱۴۰۴: ابنیه، مکانیکی، برقی (${allItemsCount() || 4199} ردیف)</div>
         </div>
         <span class="count">آفلاین ✓</span>
       </div>
@@ -1023,13 +1089,14 @@ function render(): void {
 // ---------------------------------------------------------------------------
 
 function ensureSample(): void {
-  if (items.length === 0) {
-    setFlash('err', 'داده بسته ۱۴۰۴ بارگذاری نشده است. یک بار با اینترنت صفحه را باز کن.');
+  const abniehItems = rowsByBranch['abnieh'] ?? [];
+  if (abniehItems.length === 0) {
+    setFlash('err', 'داده فهرست ۱۴۰۴ ابنیه بارگذاری نشده است. یک بار با اینترنت صفحه را باز کن.');
     view = 'home';
     render();
     return;
   }
-  const sample = Core.createSampleProject(items);
+  const sample = Core.createSampleProject(abniehItems);
   store.projects.unshift(sample);
   store.activeId = sample.id;
   saveStore();
@@ -1060,7 +1127,8 @@ function addItem(code: string, kind: string): void {
   if (!project) return;
   const item = items.find((i) => i.code === code && i.rowKind === kind);
   if (!item) return;
-  if (project.rows.some((r) => r.code === item.code && r.rowKind === item.rowKind)) return;
+  const key = rowKey(item.branch ?? 'abnieh', item.code, item.rowKind);
+  if (project.rows.some((r) => rowKey(branchOfRow(r), r.code, r.rowKind) === key)) return;
   const row = Core.rowFromItem(item, project.rows.length, false);
   project.rows.push(row);
   touch(project);
@@ -1073,7 +1141,8 @@ function addItemByCode(code: string, kind: string, rawQty: string): void {
   if (!project) return;
   const item = items.find((i) => i.code === code && i.rowKind === kind);
   if (!item) return;
-  if (project.rows.some((r) => r.code === item.code && r.rowKind === item.rowKind)) {
+  const key = rowKey(item.branch ?? 'abnieh', item.code, item.rowKind);
+  if (project.rows.some((r) => rowKey(branchOfRow(r), r.code, r.rowKind) === key)) {
     setFlash('err', `ردیف ${item.code} از قبل در پروژه هست.`);
     render();
     return;
@@ -1457,6 +1526,15 @@ function handleChange(event: Event): void {
   if (target.id === 'report-kind') {
     reportKind = target.value;
     reportPreview = '';
+    render();
+    return;
+  }
+  if (target.id === 'price-list') {
+    selectedBranch = target.value;
+    refreshSelectedItems();
+    searchQuery = '';
+    itemCodeQuery = '';
+    rowLimit = 60;
     render();
     return;
   }

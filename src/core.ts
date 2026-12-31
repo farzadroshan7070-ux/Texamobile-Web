@@ -21,6 +21,14 @@ export interface ItemRow {
   pricing: Pricing;
   unitPrice: string; // decimal text; 0 for star/factorial rows
   appendix: boolean;
+  branch?: string; // 'abnieh' (default) | 'mechanic' | 'barghi'
+}
+
+/** Chapter key per booklet: abnieh chapters stay numeric, other branches get a prefix so the same chapter number does not collide. */
+export function chapterKeyFor(branch: string, chapter: string): string {
+  if (branch === 'mechanic') return 'M' + chapter;
+  if (branch === 'barghi') return 'E' + chapter;
+  return chapter;
 }
 
 export interface MeasurementSubrow {
@@ -37,6 +45,7 @@ export interface Row extends ItemRow {
   subrows?: MeasurementSubrow[]; // dimension table (طول × عرض × ارتفاع); when present, quantity = sum of subrows
   isPayaKar: boolean;
   noAdjustment: boolean;
+  branch?: string;
 }
 
 export interface Coefficients {
@@ -778,6 +787,7 @@ export function rowFromItem(item: ItemRow, index: number, sampleQuantities: bool
     quantity,
     isPayaKar: false,
     noAdjustment: false,
+    branch: item.branch ?? 'abnieh',
   };
   // New rows start with an empty dimension subrow (طول/عرض/ارتفاع) for the user to fill.
   if (!sampleQuantities) row.subrows = [newSubrow()];
