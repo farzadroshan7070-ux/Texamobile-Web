@@ -24,7 +24,7 @@ function check(name, actual, expected) {
 }
 
 check('items', items.length, 1565);
-const project = createSampleProject(items);
+const project = createSampleProject(items, true);
 const chapters = chapterTotals(project);
 const totals = bookletsTotals(project);
 check('estimate chapters total', decText(totals.chaptersTotal), '216839406070');
@@ -96,6 +96,9 @@ p4.rows = [{ ...dimRow, unitPrice: '10' }];
 check('row quantity from subrows', decText(rowQuantity(dimRow)), '23');
 check('base amount from subrows', decText(baseAmount(p4.rows[0])), '230');
 check('sample rows keep plain quantity', rowFromItem(items[0], 0, true).subrows, 'undefined');
+const emptySample = createSampleProject(items);
+check('ui sample project starts empty', decText(rowQuantity(emptySample.rows[0])) + '|' + emptySample.rows[0].quantity + '|' + emptySample.rows[0].subrows.length, '0||1');
+check('ui sample project total is zero', decText(projectGrandTotal(emptySample)), '0');
 
 // empty project is valid
 check('validate empty', validateProject(createProject('x')), 'null');

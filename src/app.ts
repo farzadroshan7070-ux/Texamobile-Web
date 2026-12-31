@@ -408,7 +408,8 @@ function projectRowCard(row: Core.Row): string {
   const adjusted = Core.adjustedAmount(project, row);
   const subrows = row.subrows ?? [];
   const hasSubrows = subrows.length > 0;
-  const qtyText = Core.decText(Core.rowQuantity(row));
+  const qtyValue = Core.rowQuantity(row);
+  const qtyText = qtyValue === 0n ? '' : Core.decText(qtyValue);
   const kindBadge = row.rowKind === 'minus' ? '<span class="badge minus">کسربها</span>' : row.rowKind === 'plus' ? '<span class="badge plus">اضافه‌بها</span>' : '';
   const starBadge = row.pricing === 'star' ? '<span class="badge star">ستاره‌دار</span>' : '';
   const pkBadge = Core.AppendixMatching.isPayaKar(row) ? '<span class="badge payakar">پای کار</span>' : '';
@@ -423,8 +424,8 @@ function projectRowCard(row: Core.Row): string {
     <div class="inputs">
       <div><label>مقدار${hasSubrows ? ' (از جدول ابعاد)' : ''}</label>${
         hasSubrows
-          ? `<div class="qty-readonly num" style="min-height:38px;display:flex;align-items:center;font-weight:700">${esc(qtyText)}</div>`
-          : `<input class="num" inputmode="decimal" data-row-id="${esc(row.id)}" data-row-field="quantity" value="${esc(row.quantity)}" />`
+          ? `<div class="qty-readonly num${qtyText ? '' : ' empty'}" style="min-height:38px;display:flex;align-items:center;font-weight:700">${qtyText ? esc(qtyText) : '—'}</div>`
+          : `<input class="num" inputmode="decimal" data-row-id="${esc(row.id)}" data-row-field="quantity" value="${esc(row.quantity)}" placeholder="—" />`
       }</div>
       <div><label>بهای واحد (ریال)</label><input class="num" inputmode="decimal" data-row-id="${esc(row.id)}" data-row-field="unitPrice" value="${esc(row.unitPrice)}" /></div>
     </div>
@@ -459,7 +460,7 @@ function subrowsTable(row: Core.Row, subrows: Core.MeasurementSubrow[]): string 
       <table>
         <thead><tr><th class="num">تعداد</th><th class="num">طول</th><th class="num">عرض</th><th class="num">ارتفاع</th><th class="num">جمع مقدار</th><th></th></tr></thead>
         <tbody>${body}</tbody>
-        <tfoot><tr><td colspan="4">جمع مقدار ردیف (${esc(row.unit || 'واحد')})</td><td class="num">${Core.decText(Core.rowQuantity(row))}</td><td></td></tr></tfoot>
+        <tfoot><tr><td colspan="4">جمع مقدار ردیف (${esc(row.unit || 'واحد')})</td><td class="num">${Core.rowQuantity(row) === 0n ? '—' : Core.decText(Core.rowQuantity(row))}</td><td></td></tr></tfoot>
       </table>
     </div>
     <div style="margin-top:6px;text-align:left"><button class="small" data-action="add-subrow" data-row-id="${esc(row.id)}">افزودن زیرردیف ابعاد</button></div>`;
@@ -605,11 +606,8 @@ function summaryView(project: Core.Project): string {
       ${!isStatement ? `<div style="margin-top:10px"><button class="primary" data-action="make-statement">تبدیل بخش به صورت‌وضعیت و اعمال پای کار</button></div>` : ''}
     </div>
     <div class="card">
-      <h2>مقایسه با نمونه رسمی (تست) ${project.sampleQuantities ? '<span class="badge">پروژه نمونه</span>' : ''}</h2>
-      <p class="muted" style="font-size:13px">اگر پروژه «نمونه ۱۴۰۴» با مقدارهای پیش‌فرض و ضرایب پیش‌فرض باشد:</p>
-      <div class="total-line"><span>جمع کل برآورد (بخش برآورد)</span><span class="num">216,839,406,070</span></div>
-      <div class="total-line"><span>جمع صورت‌وضعیت با پای کار ۷۰٪</span><span class="num">210,736,675,270</span></div>
-      <small>مقدار مورد انتظار: ${money(Core.projectGrandTotal(project))} در بخش فعلی (${esc(sectionLabel(project.section))}).</small>
+      <h2>یادآوری مقدارها</h2>
+      <p class="muted" style="font-size:13px;margin:0">مقدار هر ردیف از جدول ابعاد «ریز متره» (تعداد × طول × عرض × ارتفاع) حساب می‌شود. تا وقتی ابعاد را پر نکنی، مقدار و مبلغ آن ردیف خالی و صفر است.</p>
     </div>`;
 }
 
@@ -861,9 +859,9 @@ function guideView(): string {
     <div class="card">
       <h2>راهنمای تست سریع</h2>
       <ol style="margin:0;padding-inline-start:18px">
-        <li>از تب <strong>خانه و پروژه‌ها</strong> دکمه «بارگذاری پروژه نمونه ۱۴۰۴» را بزن. این کار ۱۵۶۵ ردیف بسته ۱۴۰۴ ابنیه را با مقدارهای پیش‌فرض تست (الگوی (i mod 5 + 1) × ۱۰) می‌سازد.</li>
-        <li>به تب <strong>خلاصه و برگه مالی</strong> برو: جمع کل برآورد باید <span class="num">216,839,406,070</span> ریال باشد.</li>
-        <li>بخش محاسبه را روی <strong>صورت‌وضعیت</strong> بگذار (یا در تب صورت‌وضعیت دکمه «تهیه صورت‌وضعیت» را بزن): جمع باید <span class="num">210,736,675,270</span> ریال باشد (کاهش ۳۰٪ مبلغ ۴۶ ردیف پای کار پیوست ۱؛ ADR-0017).</li>
+        <li>از تب <strong>خانه و پروژه‌ها</strong> دکمه «بارگذاری پروژه نمونه ۱۴۰۴» را بزن. این کار ۱۵۶۵ ردیف بسته ۱۴۰۴ ابنیه را با جدول ابعاد خالی می‌سازد؛ مقدارها صفر و خالی هستند.</li>
+        <li>به تب <strong>ریز متره</strong> برو و در ردیف‌های مورد نیاز پروژه، تعداد، طول، عرض و ارتفاع را پر کن. مقدار هر ردیف خودکار حساب می‌شود.</li>
+        <li>به تب <strong>خلاصه و برگه مالی</strong> برو: جمع کل برآورد از مقدارهای همان ردیف‌ها حساب می‌شود. با دکمه «تبدیل بخش به صورت‌وضعیت» ردیف‌های پای کار پیوست ۱ با ضریب ۰٫۷۰ کم می‌شوند (ADR-0017).</li>
         <li>در <strong>ریز متره</strong> دنبال کد ۴۱۰۲۰۲ (ماسه شسته) بگرد؛ در برآورد در فصل ۰۸ با بهای کامل است و در صورت‌وضعیت با ضریب ۰٫۷۰ در ستون «پای کار» فصل ۰۸ می‌آید.</li>
         <li>در <strong>صورت‌وضعیت</strong> تعدیل را روشن کن، شاخص مبنا و شاخص دوره را بده و «ساخت دوره‌های کارکرد» را بزن تا ضریب تعدیل و خطوط تعدیل را ببینی.</li>
         <li>در <strong>گزارش‌ها</strong> نوع گزارش را انتخاب کن و «چاپ / ذخیره PDF» را بزن؛ در پنجره چاپ Safari گزینه Share یا Save to Files را انتخاب کن.</li>
@@ -961,7 +959,7 @@ function ensureSample(): void {
   store.activeId = sample.id;
   saveStore();
   view = 'summary';
-  setFlash('ok', 'پروژه نمونه ۱۴۰۴ ساخته شد: ۱۵۶۵ ردیف با مقدارهای پیش‌فرض تست.');
+  setFlash('ok', 'پروژه نمونه ۱۴۰۴ ساخته شد: ۱۵۶۵ ردیف با جدول ابعاد خالی. در «ریز متره» طول، عرض و ارتفاع هر ردیف را پر کن تا مقدار و مبلغ حساب شود.');
   render();
 }
 

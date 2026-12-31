@@ -761,7 +761,7 @@ export function createProject(name: string): Project {
 
 /** Build a row from an item of the 1404 bundle. */
 export function rowFromItem(item: ItemRow, index: number, sampleQuantities: boolean): Row {
-  const quantity = sampleQuantities ? String(((index % 5) + 1) * 10) : '0';
+  const quantity = sampleQuantities ? String(((index % 5) + 1) * 10) : '';
   const row: Row = {
     id: newId(),
     code: item.code,
@@ -782,10 +782,13 @@ export function rowFromItem(item: ItemRow, index: number, sampleQuantities: bool
   return row;
 }
 
-/** Create the 1404 sample project: all 1565 rows with quantities ((i mod 5) + 1) × 10. */
-export function createSampleProject(items: ItemRow[]): Project {
+/**
+ * Create the 1404 sample project: all 1565 rows with an empty dimension table (quantity is blank).
+ * With `withDemoQuantities` the rows get test quantities ((i mod 5) + 1) × 10 (used by the regression test).
+ */
+export function createSampleProject(items: ItemRow[], withDemoQuantities = false): Project {
   const project = createProject('پروژه نمونه ۱۴۰۴ ابنیه');
-  project.sampleQuantities = true;
-  project.rows = items.map((item, index) => rowFromItem(item, index, true));
+  project.sampleQuantities = withDemoQuantities;
+  project.rows = items.map((item, index) => rowFromItem(item, index, withDemoQuantities));
   return project;
 }
