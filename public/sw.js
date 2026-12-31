@@ -1,5 +1,5 @@
 // Service worker for TexaMobile web test app: precache the shell and data, offline-first.
-const VERSION = 'texamobile-web-v10';
+const VERSION = 'texamobile-web-v11';
 const PRECACHE = [
   './',
   './index.html',
@@ -22,7 +22,15 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(VERSION)
-      .then((cache) => cache.addAll(PRECACHE.map((p) => new URL(p, self.registration.scope).toString())))
+      .then((cache) =>
+        Promise.all(
+          PRECACHE.map(async (p) => {
+            const url = new URL(p, self.registration.scope).toString();
+            const res = await fetch(url, { cache: 'reload' });
+            if (res && res.ok) await cache.put(url, res);
+          })
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -38,7 +46,7 @@ self.addEventListener('activate', (event) => {
 
 // Network first so new releases arrive; fall back to the cache when offline.
 function networkFirst(request, cacheKey) {
-  return fetch(request)
+  return fetch(request, { cache: 'no-cache' })
     .then((response) => {
       if (response && response.ok) {
         const copy = response.clone();
