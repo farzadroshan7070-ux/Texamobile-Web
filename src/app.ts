@@ -48,15 +48,33 @@ let reportPreview = '';
 
 const VIEWS = [
   ['home', 'خانه و پروژه‌ها'],
+  ['project', 'فرم پیمان'],
   ['rows', 'ریز متره'],
   ['summary', 'خلاصه و برگه مالی'],
   ['statement', 'صورت‌وضعیت'],
   ['reports', 'گزارش‌ها'],
-  ['project', 'فرم پیمان'],
   ['coefficients', 'ضرایب'],
   ['data', 'داده پایه'],
   ['guide', 'راهنما'],
 ] as const;
+
+// Simple line icons for the tab bar (24x24, stroke = currentColor).
+const TAB_ICONS: Record<string, string> = {
+  home: '<path d="M3 11 12 3.5 21 11"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/>',
+  project: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h6"/>',
+  rows: '<path d="M3 16.5 16.5 3 21 7.5 7.5 21z"/><path d="M7 12.5l2 2M10 9.5l2 2M13 6.5l2 2"/>',
+  summary: '<path d="M17.5 5H7l6 7-6 7h10.5"/>',
+  statement: '<path d="M6 3h12v18H6z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+  reports: '<rect x="8" y="3" width="11" height="14" rx="1.5"/><path d="M5 7v12.5h11"/><path d="M11 8h5M11 12h5"/>',
+  coefficients: '<path d="M5 19 19 5"/><circle cx="7.5" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/>',
+  data: '<ellipse cx="12" cy="5.5" rx="7" ry="2.5"/><path d="M5 5.5v13c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-13"/><path d="M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/>',
+  guide: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5"/>',
+};
+
+function tabIcon(key: string): string {
+  const path = TAB_ICONS[key] ?? '';
+  return `<svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1037,7 +1055,7 @@ function render(): void {
   const project = activeProject();
   const activeView = view;
 
-  const tabs = VIEWS.map(([key, label]) => `<button data-action="view" data-view="${key}" class="${activeView === key ? 'active' : ''}">${label}</button>`).join('');
+  const tabs = VIEWS.map(([key, label]) => `<button data-action="view" data-view="${key}" class="${activeView === key ? 'active' : ''}">${tabIcon(key)}<span>${label}</span></button>`).join('');
 
   let body = '';
   if (activeView === 'home') body = homeView();
