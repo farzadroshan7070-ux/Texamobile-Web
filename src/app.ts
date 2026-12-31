@@ -33,6 +33,7 @@ let searchQuery = '';
 let searchAddTarget = '';
 let rowQuery = '';
 let rowChapter = '';
+let itemCodeQuery = '';
 let rowLimit = 60;
 let reportKind = 'full';
 let reportPreview = '';
@@ -487,11 +488,63 @@ function projectRowsListHtml(project: Core.Project): string {
   }`;
 }
 
+function itemLookupHtml(): string {
+  const project = activeProject();
+  const q = Core.ItemCode.normalize(itemCodeQuery).replace(/\s+/g, '');
+  if (!q) {
+    return '<p class="muted" style="font-size:12px">شماره آیتم را وارد کن (مثلاً 080101). شرح، واحد و بهای واحد آیتم همین‌جا نمایش داده می‌شود.</p>';
+  }
+  const digits = q.replace(/[^0-9]/g, '');
+  let matches = items.filter((i) => i.code === q);
+  if (matches.length === 0 && digits) matches = items.filter((i) => i.code.replace(/[^0-9]/g, '') === digits);
+  if (matches.length === 0) {
+    const starts = digits ? items.filter((i) => i.code.replace(/[^0-9]/g, '').startsWith(digits)).slice(0, 5) : [];
+    return `<p class="muted" style="font-size:13px">آیتمی با شماره «${esc(q)}» پیدا نشد.</p>${
+      starts.length ? `<small>شماره‌های نزدیک: ${starts.map((i) => `<span class="num">${esc(i.code)}</span>`).join(' · ')}</small>` : ''
+    }`;
+  }
+  const existing = new Set(project?.rows.map((r) => r.code + '|' + r.rowKind) ?? []);
+  return matches
+    .map((item) => {
+      const added = existing.has(item.code + '|' + item.rowKind);
+      const kindBadge = item.rowKind === 'minus' ? '<span class="badge minus">کسربها</span>' : item.rowKind === 'plus' ? '<span class="badge plus">اضافه‌بها</span>' : '';
+      const starBadge = item.pricing === 'star' ? '<span class="badge star">ستاره‌دار</span>' : '';
+      const priceText = item.pricing === 'star' ? 'بدون بها' : money(Core.dec(item.unitPrice)) + ' ریال';
+      return `<div class="result-row lookup-item" style="align-items:flex-start">
+        <div class="info">
+          <span class="code">${esc(item.code)}</span> ${kindBadge}${starBadge}
+          <div class="title" style="color:var(--ink);display:block;-webkit-line-clamp:unset">${esc(item.title)}</div>
+          <small>فصل ${esc(item.chapter)} — ${esc(rowTitleShort(chapterTitle(item.chapter), 40))} · واحد: ${esc(item.unit)} · بهای واحد: <span class="num">${priceText}</span></small>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:140px">
+          ${
+            added
+              ? '<span class="badge">در پروژه هست</span>'
+              : `<label>مقدار (${esc(item.unit || 'واحد')})</label>
+                 <input class="num" data-lookup-qty inputmode="decimal" placeholder="مثلاً 12.5" />
+                 <button class="primary small" data-action="add-by-code" data-code="${esc(item.code)}" data-kind="${esc(item.rowKind)}">افزودن به صورت‌وضعیت</button>`
+          }
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
 function rowsView(project: Core.Project): string {
   const chaptersInUse = Array.from(new Set(project.rows.map((r) => r.chapter))).sort();
   const baseTotal = Core.sum(project.rows.map((r) => Core.baseAmount(r)));
   const resultsHtml = searchResultsHtml();
   return `
+    <div class="card">
+      <h2>انتخاب فهرست بها و افزودن آیتم</h2>
+      <div class="grid">
+        <div>${field('فهرست بها', `<select id="price-list"><option value="1404.abnieh" selected>فهرست بهای ابنیه ۱۴۰۴ (۱۵۶۵ ردیف)</option></select>`)}</div>
+        <div>${field('شماره آیتم', `<input id="item-code" class="num" value="${esc(itemCodeQuery)}" placeholder="مثلاً 080101" inputmode="numeric" autocomplete="off" />`)}</div>
+      </div>
+      <div id="item-lookup-result" style="margin-top:8px">${itemLookupHtml()}</div>
+      <small>شماره آیتم را بنویس؛ شرح، واحد و بهای واحد همان آیتم بالا می‌آید. مقدار را وارد کن و «افزودن به صورت‌وضعیت» را بزن. فعلاً فقط فهرست بهای ابنیه ۱۴۰۴ بارگذاری شده است.</small>
+    </div>
+
     <div class="card">
       <h2>جستجو و افزودن ردیف از بسته ۱۴۰۴</h2>
       <input id="item-search" placeholder="جستجو در ${items.length} ردیف: کد یا شرح (مثلاً 080101 یا بتن)" value="${esc(searchQuery)}" autocomplete="off" />
@@ -993,6 +1046,37 @@ function addItem(code: string, kind: string): void {
   render();
 }
 
+function addItemByCode(code: string, kind: string, rawQty: string): void {
+  const project = activeProject();
+  if (!project) return;
+  const item = items.find((i) => i.code === code && i.rowKind === kind);
+  if (!item) return;
+  if (project.rows.some((r) => r.code === item.code && r.rowKind === item.rowKind)) {
+    setFlash('err', `ردیف ${item.code} از قبل در پروژه هست.`);
+    render();
+    return;
+  }
+  const qtyText = rawQty.trim() === '' ? '0' : Jalali.parseNumberText(rawQty);
+  if (qtyText === null) {
+    setFlash('err', 'مقدار باید عدد باشد.');
+    render();
+    return;
+  }
+  if (Core.dec(qtyText) < 0n) {
+    setFlash('err', 'مقدار نباید منفی باشد.');
+    render();
+    return;
+  }
+  const row = Core.rowFromItem(item, project.rows.length, false);
+  row.quantity = qtyText;
+  delete row.subrows;
+  project.rows.push(row);
+  itemCodeQuery = '';
+  touch(project);
+  setFlash('ok', `ردیف ${item.code} با مقدار ${qtyText} به صورت‌وضعیت اضافه شد.`);
+  render();
+}
+
 function addCustomRow(): void {
   const project = activeProject();
   if (!project) return;
@@ -1246,6 +1330,12 @@ function handleClick(event: Event): void {
     addItem(button.dataset.code ?? '', button.dataset.kind ?? 'base');
     return;
   }
+  if (action === 'add-by-code') {
+    const wrap = button.closest('.lookup-item');
+    const qtyInput = wrap?.querySelector('[data-lookup-qty]') as HTMLInputElement | null;
+    addItemByCode(button.dataset.code ?? '', button.dataset.kind ?? 'base', qtyInput?.value ?? '');
+    return;
+  }
   if (action === 'remove-row') {
     const id = button.dataset.id;
     project.rows = project.rows.filter((r) => r.id !== id);
@@ -1439,6 +1529,12 @@ function handleInput(event: Event): void {
     searchQuery = target.value;
     const box = document.getElementById('search-results');
     if (box) box.innerHTML = searchResultsHtml();
+    return;
+  }
+  if (target.id === 'item-code') {
+    itemCodeQuery = target.value;
+    const box = document.getElementById('item-lookup-result');
+    if (box) box.innerHTML = itemLookupHtml();
     return;
   }
   if (target.id === 'row-query') {
