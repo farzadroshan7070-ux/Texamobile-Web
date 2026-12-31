@@ -1805,7 +1805,8 @@ function addItemByCode(code: string, kind: string, rawQty: string): void {
   }
   const row = Core.rowFromItem(item, project.rows.length, false);
   row.quantity = qtyText;
-  delete row.subrows;
+  // Keep the empty dimension table: the typed quantity stays until the user fills dimensions.
+  row.quantityMode = 'manual';
   project.rows.push(row);
   itemCodeQuery = '';
   touch(project);
