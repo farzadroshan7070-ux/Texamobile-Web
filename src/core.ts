@@ -326,11 +326,22 @@ function safeDec(text: string | undefined): bigint {
   }
 }
 
-/** One dimension subrow: count × length × width × height (empty count/height = 1, empty length/width = 0). */
+/** True when no dimension has been entered yet (old default count=1/height=1 counts as blank). */
+export function isSubrowBlank(sub: MeasurementSubrow | undefined): boolean {
+  if (!sub) return true;
+  const len = String(sub.length ?? '').trim();
+  const wid = String(sub.width ?? '').trim();
+  const hei = String(sub.height ?? '').trim();
+  const cnt = String(sub.count ?? '').trim();
+  return len === '' && wid === '' && (hei === '' || hei === '1') && (cnt === '' || cnt === '1');
+}
+
+/** One dimension subrow: count × length × width × height. Empty dimensions count as 1; a blank subrow is 0. */
 export function subrowAmount(sub: MeasurementSubrow): bigint {
+  if (isSubrowBlank(sub)) return 0n;
   const count = safeDec(sub.count) || ONE;
-  const length = safeDec(sub.length);
-  const width = safeDec(sub.width);
+  const length = safeDec(sub.length) || ONE;
+  const width = safeDec(sub.width) || ONE;
   const height = safeDec(sub.height) || ONE;
   return mul(mul(mul(count, length), width), height);
 }
@@ -340,7 +351,7 @@ export function subrowsTotal(subrows: MeasurementSubrow[]): bigint {
 }
 
 export function newSubrow(): MeasurementSubrow {
-  return { id: newId(), count: '1', length: '', width: '', height: '1' };
+  return { id: newId(), count: '', length: '', width: '', height: '' };
 }
 
 /** Row quantity: sum of the dimension table when it exists and is active, else the manual quantity. */
@@ -655,7 +666,8 @@ function workshopFor(project: Project, preGrand: bigint): bigint {
       return 0n;
     }
   }
-  return mul(preGrand, dec('0.04'));
+  // Round to the nearest rial so the workshop amount has no decimals.
+  return roundTo(mul(preGrand, dec('0.04')), 0);
 }
 
 export function workshopAmount(project: Project): bigint {

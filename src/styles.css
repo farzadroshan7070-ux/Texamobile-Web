@@ -201,6 +201,27 @@ tfoot td { background: #f7faf9; font-weight: 700; }
 .related-item .rel-title { display: block; color: var(--muted); }
 .related-item .code { font-weight: 700; direction: ltr; display: inline-block; margin-inline-end: 4px; }
 .subrows input::placeholder { color: #b6c2bf; }
+
+/* Meter table: one line per row, dimensions next to quantity. */
+.meter-table td { padding: 5px 4px; vertical-align: top; }
+.meter-table td.code-cell { white-space: nowrap; }
+.meter-table td.code-cell .code { font-weight: 700; direction: ltr; display: inline-block; font-size: 12px; }
+.meter-table td.desc { min-width: 190px; max-width: 260px; }
+.meter-table td.desc .title { font-size: 12px; line-height: 1.6; }
+.meter-table td.desc .row-details { margin: 2px 0 4px; }
+.meter-table .meter-flags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
+.meter-table .meter-flags .check { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--ink); margin: 0; }
+.meter-table input { padding: 5px 6px; min-height: 34px; text-align: left; direction: ltr; }
+.meter-table input.dim { width: 62px; }
+.meter-table input.qty { width: 92px; font-weight: 700; }
+.meter-table input.price { width: 104px; }
+.meter-table input.qty.manual { border-color: var(--brand); background: #f0faf8; }
+.meter-table input.dims-locked { opacity: 0.4; background: #f4f6f5; }
+.meter-table td.row-amount { min-width: 96px; font-weight: 700; }
+.meter-table tr.related-tr td { padding: 0 6px 8px; background: #fff; }
+.meter-table tr.related-tr .related-box { margin-top: 0; }
+
+.app-footer { text-align: center; color: var(--muted); font-size: 11px; padding: 8px 0 16px; }
 .sample-strip { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
 
 /* Print */
