@@ -1,5 +1,6 @@
 import * as Core from './core.ts';
 import * as Jalali from './jalali.ts';
+import { evalCalc } from './calc.ts';
 
 const STORE_KEY = 'texamobile-web-v1';
 const ROWS_KEY = 'texamobile-web-rows-v2';
@@ -8,7 +9,7 @@ const SETTINGS_KEY = 'texamobile-web-settings-v1';
 const CALC_KEY = 'texamobile-web-calc-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v22';
+const APP_VERSION = 'v23';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -71,7 +72,15 @@ const VIEWS = [
 /** Changelog shown in settings. Newest version first. */
 const CHANGELOG: { version: string; changes: string[] }[] = [
   {
-    version: 'v22',
+    version: 'v23',
+    changes: [
+      'رفتار درصد در ماشین حساب استاندارد شد: 50+10%=55 و 100−20%=80',
+      'درصد بعد از ضرب و تقسیم مثل قبل است: 200×10%=20 و 200÷10%=2000',
+      'تست خودکار برای درصد ماشین حساب اضافه شد',
+    ],
+  },
+  {
+    version: 'v23',
     changes: [
       'بخش «ماشین حساب» با دو تب: ماشین حساب ساده و جمع اندازه‌ها',
       'دکمه شناور ماشین حساب در صفحه‌های ریز متره و صورت‌وضعیت (پنجره کشویی)',
@@ -1808,107 +1817,6 @@ function calcPlain(n: number): string {
   return String(Number(n.toFixed(6)));
 }
 
-function normalizeCalcExpr(raw: string): string {
-  return Jalali.normalizeDigits(String(raw ?? ''))
-    .replace(/٫/g, '.')
-    .replace(/[،,\s\u00a0]/g, '')
-    .replace(/[×*xX]/g, '*')
-    .replace(/[÷/]/g, '/')
-    .replace(/[−–—]/g, '-')
-    .replace(/²/g, '^2')
-    .replace(/³/g, '^3');
-}
-
-/** Small recursive-descent evaluator: + - × ÷, percent, x², x³, √, ∛, parentheses. Returns null when invalid. */
-function evalCalc(raw: string): number | null {
-  const s = normalizeCalcExpr(raw);
-  if (s === '') return null;
-  let i = 0;
-  const bad = (): never => {
-    throw new Error('calc');
-  };
-  function primary(): number {
-    const c = s[i];
-    if (c === '(') {
-      i += 1;
-      const v = expr();
-      if (s[i] === ')') i += 1;
-      return v;
-    }
-    const m = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i.exec(s.slice(i));
-    if (!m) return bad();
-    i += m[0].length;
-    return Number(m[0]);
-  }
-  function postfix(): number {
-    let v = primary();
-    while (s[i] === '%') {
-      i += 1;
-      v /= 100;
-    }
-    return v;
-  }
-  function power(): number {
-    const base = postfix();
-    if (s[i] === '^') {
-      i += 1;
-      return Math.pow(base, unary());
-    }
-    return base;
-  }
-  function unary(): number {
-    const c = s[i];
-    if (c === '-') {
-      i += 1;
-      return -unary();
-    }
-    if (c === '+') {
-      i += 1;
-      return unary();
-    }
-    if (c === '√') {
-      i += 1;
-      return Math.sqrt(unary());
-    }
-    if (c === '∛') {
-      i += 1;
-      return Math.cbrt(unary());
-    }
-    return power();
-  }
-  function term(): number {
-    let v = unary();
-    while (s[i] === '*' || s[i] === '/') {
-      const op = s[i];
-      i += 1;
-      const r = unary();
-      if (op === '*') v *= r;
-      else {
-        if (r === 0) return bad();
-        v /= r;
-      }
-    }
-    return v;
-  }
-  function expr(): number {
-    let v = term();
-    while (s[i] === '+' || s[i] === '-') {
-      const op = s[i];
-      i += 1;
-      const r = term();
-      v = op === '+' ? v + r : v - r;
-    }
-    return v;
-  }
-  try {
-    const value = expr();
-    if (i !== s.length) return null;
-    return Number.isFinite(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-
 const CALC_KEY_TOKENS: Record<string, string> = {
   plus: '+',
   minus: '-',
@@ -2110,7 +2018,7 @@ function calcSimpleHtml(): string {
       <label for="calc-expr">عبارت</label>
       <input id="calc-expr" data-calc="expr" class="calc-expr" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr" placeholder="مثلاً 12.5×(3+4)" value="${esc(calcExpr)}" />
     </div>
-    <div class="calc-hint">درصد به‌معنی تقسیم بر ۱۰۰ است. پرانتز باز را می‌توانی ننویسی؛ خودش بسته می‌شود.</div>
+    <div class="calc-hint">درصد بعد از + و − از عدد قبل حساب می‌شود: 50+10%=55. درصد بعد از × و ÷ تقسیم بر ۱۰۰ است: 200×10%=20. پرانتز باز خودش بسته می‌شود.</div>
     <div class="calc-keys" dir="ltr">
       ${key('C', 'C', 'fn')}${key('back', '⌫', 'fn')}${key('(', '(')}${key(')', ')')}
       ${key('sq', 'x²', 'fn')}${key('cube', 'x³', 'fn')}${key('sqrt', '√', 'fn')}${key('cbrt', '∛', 'fn')}
