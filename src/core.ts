@@ -125,6 +125,7 @@ export interface Project {
   branches?: string[];
   createdAt: string;
   updatedAt: string;
+  createdWithVersion?: string; // app version that created this project (e.g. "v20")
   contract: ContractInfo;
   coefficients: Coefficients;
   rows: Row[];
@@ -789,6 +790,62 @@ export function projectGrandTotal(project: Project): bigint {
   return bookletsTotals(project).grandTotal;
 }
 
+export interface HealthCheck {
+  ok: boolean;
+  label: string;
+}
+
+/** Group integer digits with commas (e.g. 216839406070 -> 216,839,406,070). */
+function groupedInt(text: string): string {
+  const [whole, frac] = text.split('.');
+  const out = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return frac ? out + '.' + frac : out;
+}
+
+/**
+ * Self-test used by the «بررسی سلامت اپ» button and the golden tests.
+ * Runs real calculations on the loaded 1404 data and reports ✅/❌ per layer.
+ */
+export function healthChecks(abnieh: ItemRow[], mechanic: ItemRow[], barghi: ItemRow[]): HealthCheck[] {
+  const checks: HealthCheck[] = [];
+  const add = (label: string, ok: boolean) => checks.push({ ok, label });
+  const previousPayaKar = Settings.applyPayaKar;
+  try {
+    // 1. Overhead factor is part of the product: 1.16 × 1.30 × 1.50 = 2.262.
+    const c = defaultCoefficients();
+    c.regionFactor = '1.16';
+    c.overhead = '1.30';
+    c.listFactor = '1.50';
+    const tf = decText(totalFactor(c));
+    add(`ضریب بالاسری اعمال می‌شود (ضریب کل = ${tf})`, tf === '2.262');
+
+    // 2. Sample 1404 estimate with payaKar off and no coefficients.
+    Settings.applyPayaKar = false;
+    const sample = createSampleProject(abnieh, true);
+    const estimate = decText(bookletsTotals(sample).grandTotal);
+    add(`جمع برآورد نمونه ۱۴۰۴ = ${groupedInt(estimate)}`, estimate === '216839406070');
+
+    // 3. Statement with payaKar on.
+    sample.section = 'statement';
+    Settings.applyPayaKar = true;
+    const stPayaKar = decText(statementGrandTotal(sample));
+    add(`صورت‌وضعیت با پای کار روشن = ${groupedInt(stPayaKar)}`, stPayaKar === '210736675270');
+
+    // 4. Statement at 100% with payaKar off equals the estimate grand total.
+    Settings.applyPayaKar = false;
+    const stFull = statementGrandTotal(sample);
+    add('صورت‌وضعیت ۱۰۰٪ = جمع کل', decText(statementPercentAmount(sample, stFull)) === estimate && decText(stFull) === estimate);
+  } finally {
+    Settings.applyPayaKar = previousPayaKar;
+  }
+
+  // 5-7. Loaded row counts per 1404 booklet.
+  add(`تعداد ردیف بسته ۱۴۰۴ ابنیه = ${abnieh.length}`, abnieh.length === 1565);
+  add(`تعداد ردیف مکانیکی = ${mechanic.length}`, mechanic.length === 1113);
+  add(`تعداد ردیف برقی = ${barghi.length}`, barghi.length === 1521);
+  return checks;
+}
+
 /** Validate project rows (EstimateCalculator.validate) — returns error message or null. */
 export function validateProject(project: Project): string | null {
   for (const row of project.rows) {
@@ -876,7 +933,7 @@ export function defaultContract(): ContractInfo {
   };
 }
 
-export function createProject(name: string): Project {
+export function createProject(name: string, createdWithVersion = ''): Project {
   const now = new Date().toISOString();
   return {
     id: newId(),
@@ -888,6 +945,7 @@ export function createProject(name: string): Project {
     branches: ['abnieh', 'mechanic', 'barghi'],
     createdAt: now,
     updatedAt: now,
+    createdWithVersion,
     contract: defaultContract(),
     coefficients: defaultCoefficients(),
     rows: [],
@@ -928,8 +986,8 @@ export function rowFromItem(item: ItemRow, index: number, sampleQuantities: bool
  * Create the 1404 sample project: all 1565 rows with an empty dimension table (quantity is blank).
  * With `withDemoQuantities` the rows get test quantities ((i mod 5) + 1) × 10 (used by the regression test).
  */
-export function createSampleProject(items: ItemRow[], withDemoQuantities = false): Project {
-  const project = createProject('پروژه نمونه ۱۴۰۴ ابنیه');
+export function createSampleProject(items: ItemRow[], withDemoQuantities = false, createdWithVersion = ''): Project {
+  const project = createProject('پروژه نمونه ۱۴۰۴ ابنیه', createdWithVersion);
   project.sampleQuantities = withDemoQuantities;
   project.rows = items.map((item, index) => rowFromItem(item, index, withDemoQuantities));
   return project;

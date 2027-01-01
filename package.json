@@ -6,7 +6,8 @@
   "description": "TexaMobile web test app — Persian RTL PWA for 1404 abnieh estimate and statement calculations",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node tools/test-core.mjs",
+    "test": "node tools/test-core.mjs && node tests/golden.test.ts",
+    "test:golden": "node tests/golden.test.ts",
     "typecheck": "tsc --noEmit",
     "data": "python3 tools/build-data.py && python3 tools/make-icons.py"
   },

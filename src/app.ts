@@ -7,7 +7,7 @@ const PKG_KEY = 'texamobile-web-pkgs-v2';
 const SETTINGS_KEY = 'texamobile-web-settings-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v19';
+const APP_VERSION = 'v20';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -50,7 +50,8 @@ let itemCodeQuery = '';
 let rowLimit = 60;
 let reportKind = 'full';
 let reportPreview = '';
-let settings: { applyPayaKar: boolean } = { applyPayaKar: false };
+let settings: { applyPayaKar: boolean; seenCalcNotice: string } = { applyPayaKar: false, seenCalcNotice: '' };
+let healthResults: Core.HealthCheck[] | null = null;
 
 const VIEWS = [
   ['home', 'خانه'],
@@ -64,6 +65,82 @@ const VIEWS = [
   ['reports', 'گزارش‌ها و خروجی'],
   ['settings', 'پشتیبان‌گیری و تنظیمات'],
 ] as const;
+
+/** Changelog shown in settings. Newest version first. */
+const CHANGELOG: { version: string; changes: string[] }[] = [
+  {
+    version: 'v20',
+    changes: [
+      'تست‌های طلایی در CI (اگر شکست بخورد، انتشار متوقف می‌شود)',
+      'دکمه «بررسی سلامت اپ» در تنظیمات',
+      'نمایش نسخه اپ در گزارش‌های چاپی',
+      'دفترچه تغییرات و هشدار تغییرات محاسباتی',
+      'ثبت نسخه ساخت در هر پروژه',
+      'فایل RULES.md با قوانین غیرقابل تغییر',
+    ],
+  },
+  { version: 'v19', changes: ['خط «جمع کارکرد» در صورت‌وضعیت و گزارش‌ها ضریب‌دار شد'] },
+  {
+    version: 'v18',
+    changes: [
+      'ضریب بالاسری در جمع فصل‌ها اعمال شد',
+      'خط «ضریب کل» اضافه شد',
+      'ضرایب تعریف‌نشده حذف شد',
+      'تاریخ شمسی چاپ اصلاح شد',
+      'جمع صورت‌وضعیت با جمع کل برآورد یکی شد',
+    ],
+  },
+  { version: 'v17', changes: ['صفر اول هنگام تایپ در خانه‌های عددی پاک می‌شود'] },
+  { version: 'v16', changes: ['بعد از خروج از یک خانه، فوکوس روی خانه بعدی می‌ماند و صفحه دوباره رسم نمی‌شود'] },
+  {
+    version: 'v15',
+    changes: [
+      'جدول ابعاد در یک ردیف',
+      'محاسبه خودکار مقدار',
+      'ذخیره زنده بین بخش‌ها',
+      'خط جداگانه برای هر ضریب',
+      'پنهان‌کردن ردیف‌های صفر',
+      'ماسک تاریخ',
+      'نمایش شماره نسخه',
+    ],
+  },
+  { version: 'v14', changes: ['حفظ جدول ابعاد برای ردیف‌های افزوده‌شده با کد و مقدار دستی'] },
+  {
+    version: 'v13',
+    changes: [
+      'جداکننده هزارگان در خانه‌های عددی',
+      'جدول ابعاد و مقدار دستی',
+      'گزارش ریز متره بدون بها',
+      'جمع ناخالص، ضرایب و تجهیز و برچیدن',
+      'اضافه‌بها/کسربهای هر ردیف',
+      'کلید تجهیز و برچیدن کارگاه',
+    ],
+  },
+  { version: 'v12', changes: ['سخت‌ترکردن پشتیبان‌گیری و بازیابی روی گوشی'] },
+];
+
+/** Calc-logic changes: a temporary banner shows until the user dismisses it. */
+const CALC_NOTICES: { version: string; text: string }[] = [
+  {
+    version: 'v18',
+    text: 'این نسخه منطق محاسبه ضرایب را اصلاح کرده. توصیه می‌شود یک بار عددها را با نسخه قبلی مقایسه کنید.',
+  },
+];
+
+function versionNumber(version: string): number {
+  const m = /^v(\d+)$/.exec(String(version ?? '').trim());
+  return m ? Number(m[1]) : 0;
+}
+
+function activeCalcNotice(): { version: string; text: string } | null {
+  const seen = versionNumber(settings.seenCalcNotice);
+  let best: { version: string; text: string; num: number } | null = null;
+  for (const n of CALC_NOTICES) {
+    const num = versionNumber(n.version);
+    if (num > seen && (best === null || num > best.num)) best = { ...n, num };
+  }
+  return best ? { version: best.version, text: best.text } : null;
+}
 
 // Simple line icons (24x24, stroke = currentColor).
 const TAB_ICONS: Record<string, string> = {
@@ -410,6 +487,7 @@ function normalizeStore(parsed: any): Store {
     p.branches = p.branches ?? ['abnieh', 'mechanic', 'barghi'];
     p.statementPercent = p.statementPercent ?? '100';
     p.statementVersions = p.statementVersions ?? [];
+    p.createdWithVersion = p.createdWithVersion ?? '';
     for (const r of p.rows ?? []) {
       if (!Array.isArray(r.subrows) || r.subrows.length === 0) r.subrows = [Core.newSubrow()];
       // One row = one item: keep only one dimension line (the first one with data).
@@ -431,10 +509,13 @@ function loadSettings(): void {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      settings = { applyPayaKar: Boolean(parsed?.applyPayaKar) };
+      settings = {
+        applyPayaKar: Boolean(parsed?.applyPayaKar),
+        seenCalcNotice: typeof parsed?.seenCalcNotice === 'string' ? parsed.seenCalcNotice : '',
+      };
     }
   } catch {
-    settings = { applyPayaKar: false };
+    settings = { applyPayaKar: false, seenCalcNotice: '' };
   }
   Core.setApplyPayaKar(settings.applyPayaKar);
 }
@@ -1272,7 +1353,7 @@ function reportHead(project: Core.Project, title: string): string {
   return `<div class="report-head">
     <h1>${esc(title)}</h1>
     <div class="meta">${esc(project.name)} · ${esc(sectionLabel(project.section))} · سال ${project.baseYear} · فهرست‌ها: ${esc(pkgs.map((p) => branchLabel(p.branch)).join('، ') || 'ابنیه ۱۴۰۴')}</div>
-    <div class="meta">تاریخ چاپ: ${esc(jalaliToday())}</div>
+    <div class="meta">نسخه اپ: ${esc(APP_VERSION)} · تاریخ گزارش: ${esc(jalaliToday())}</div>
     ${project.contract.title ? `<div class="meta">پیمان: ${esc(project.contract.title)} · کارفرما: ${esc(project.contract.employer)} · پیمانکار: ${esc(project.contract.contractor)}</div>` : ''}
   </div>`;
 }
@@ -1422,7 +1503,7 @@ function buildReportHtml(project: Core.Project, kind: string): string {
     parts.push(meterRowsTableHtml(project));
   }
   parts.push(`<div class="signatures"><div>مهر و امضای پیمانکار</div><div>مهر و امضای مشاور</div><div>مهر و امضای کارفرما</div></div>`);
-  parts.push(`<div class="meta" style="margin-top:10pt;font-size:9pt">تولیدشده با نسخه وب آزمایشی تکسا موبایل — داده ۱۴۰۴ ابنیه، تأسیسات مکانیکی و تأسیسات برقی (منبع غیررسمی imetre.ir). این خروجی جایگزین نسخه iOS یا اسناد رسمی نیست.</div>`);
+  parts.push(`<div class="meta" style="margin-top:10pt;font-size:9pt">تولیدشده با نسخه وب آزمایشی تکسا موبایل (${esc(APP_VERSION)}) — داده ۱۴۰۴ ابنیه، تأسیسات مکانیکی و تأسیسات برقی (منبع غیررسمی imetre.ir). این خروجی جایگزین نسخه iOS یا اسناد رسمی نیست.</div>`);
   return parts.join('');
 }
 
@@ -1581,6 +1662,40 @@ function settingsView(): string {
       </div>
       <small>بازیابی، پروژه‌های فعلی را با محتوای فایل جایگزین می‌کند.</small>
       ${canShareFiles() ? '<br /><small>روی iPhone اگر دکمه دانلود فایل را ذخیره نکرد، از دکمه اشتراک‌گذاری استفاده کن و «Save to Files» را بزن.</small>' : ''}
+      <h3 style="margin-top:12px">نسخه ساخت پروژه‌ها</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>پروژه</th><th>ساخته‌شده با نسخه</th><th class="num">ردیف</th></tr></thead>
+        <tbody>${
+          store.projects.length === 0
+            ? '<tr><td colspan="3" class="muted">پروژه‌ای نیست.</td></tr>'
+            : store.projects
+                .map((p) => `<tr><td>${esc(p.name)}</td><td class="num">${esc(p.createdWithVersion || 'نامشخص (نسخه قدیمی)')}</td><td class="num">${p.rows.length}</td></tr>`)
+                .join('')
+        }</tbody>
+      </table></div>
+    </div>
+
+    <div class="card">
+      <h2>بررسی سلامت اپ</h2>
+      <p class="muted" style="font-size:13px">اپ یک محاسبه آزمایشی روی داده ۱۴۰۴ انجام می‌دهد و نتیجه هر لایه را نشان می‌دهد.</p>
+      <button class="primary" data-action="run-health-check">بررسی سلامت اپ</button>
+      ${
+        healthResults
+          ? `<div style="margin-top:10px">${healthResults
+              .map((r) => `<div class="total-line"><span>${r.ok ? '✅' : '❌'} ${esc(r.label)}</span><span class="num">${r.ok ? 'سالم' : 'خطا'}</span></div>`)
+              .join('')}</div>`
+          : ''
+      }
+    </div>
+
+    <div class="card">
+      <h2>دفترچه تغییرات (Changelog)</h2>
+      ${CHANGELOG.map(
+        (entry) => `<div style="margin-bottom:10px">
+          <h3>${esc(entry.version)}${entry.version === APP_VERSION ? ' <span class="badge">فعلی</span>' : ''}</h3>
+          <ul style="margin:0;padding-inline-start:18px;font-size:13px">${entry.changes.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+        </div>`
+      ).join('')}
     </div>
 
     <div class="card">
@@ -1606,6 +1721,7 @@ function render(): void {
   const scrollY = window.scrollY;
   const project = activeProject();
   const activeView = view;
+  const calcNotice = activeCalcNotice();
 
   const navButtons = VIEWS.map(([key, label]) => `<button data-action="view" data-view="${key}" class="${activeView === key ? 'active' : ''}">${tabIcon(key)}<span>${label}</span></button>`).join('');
 
@@ -1652,6 +1768,11 @@ function render(): void {
           </div>
         </header>
         <main class="wrap">
+          ${
+            calcNotice
+              ? `<div class="alert note" style="display:flex;gap:8px;align-items:center;justify-content:space-between"><span>⚠️ ${esc(calcNotice.text)}</span><button class="small" data-action="dismiss-calc-notice">فهمیدم</button></div>`
+              : ''
+          }
           ${flash ? `<div class="alert ${flash.kind}">${esc(flash.text)}</div>` : ''}
           ${projectBar}
           ${body}
@@ -1676,7 +1797,7 @@ function ensureSample(): void {
     render();
     return;
   }
-  const sample = Core.createSampleProject(abniehItems);
+  const sample = Core.createSampleProject(abniehItems, false, APP_VERSION);
   store.projects.unshift(sample);
   store.activeId = sample.id;
   saveStore();
@@ -1693,7 +1814,7 @@ function createNewProject(): void {
     render();
     return;
   }
-  const project = Core.createProject(name);
+  const project = Core.createProject(name, APP_VERSION);
   const chosen = Array.from(document.querySelectorAll('[data-new-branch]:checked'))
     .map((el) => (el as HTMLInputElement).value);
   if (chosen.length > 0) project.branches = BRANCHES.map((b) => b.id).filter((id) => chosen.includes(id));
@@ -1780,7 +1901,7 @@ function importBackup(input: HTMLInputElement): void {
       const previousSettings = settings;
       store = next;
       if (parsed?.settings && typeof parsed.settings.applyPayaKar === 'boolean') {
-        settings = { applyPayaKar: parsed.settings.applyPayaKar };
+        settings = { ...settings, applyPayaKar: parsed.settings.applyPayaKar };
       }
       // Save first: if the browser storage is full, keep the old projects and say so.
       if (!saveStore()) {
@@ -2155,6 +2276,20 @@ function handleClick(event: Event): void {
     }
     view = button.dataset.view ?? 'home';
     saveStore();
+    render();
+    return;
+  }
+  if (action === 'run-health-check') {
+    healthResults = Core.healthChecks(rowsByBranch['abnieh'] ?? [], rowsByBranch['mechanic'] ?? [], rowsByBranch['barghi'] ?? []);
+    render();
+    return;
+  }
+  if (action === 'dismiss-calc-notice') {
+    const notice = activeCalcNotice();
+    if (notice) {
+      settings.seenCalcNotice = notice.version;
+      saveSettings();
+    }
     render();
     return;
   }
