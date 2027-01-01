@@ -7,7 +7,7 @@ const PKG_KEY = 'texamobile-web-pkgs-v2';
 const SETTINGS_KEY = 'texamobile-web-settings-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v20';
+const APP_VERSION = 'v21';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -68,6 +68,13 @@ const VIEWS = [
 
 /** Changelog shown in settings. Newest version first. */
 const CHANGELOG: { version: string; changes: string[] }[] = [
+  {
+    version: 'v21',
+    changes: [
+      'نسخه اپ در سربرگ گزارش به شکل درست (مثل v21) نمایش داده می‌شود',
+      'برچسب تجهیز و برچیدن: «۴٪ جمع فصل‌ها با ضرایب» به‌جای «۴٪ جمع کل»',
+    ],
+  },
   {
     version: 'v20',
     changes: [
@@ -1169,7 +1176,7 @@ function financialView(project: Core.Project): string {
       ${totals.equipmentTotal !== 0n ? `<div class="total-line"><span>فصل‌های ۴۲/۹۹ فهرست (جدا از جمع فصل‌ها)</span><span class="num">${money(totals.equipmentTotal)}</span></div>` : ''}
       ${totals.adjustmentNet !== 0n ? `<div class="total-line"><span>تعدیل خالص (خطوط دستی)</span><span class="num">${money(totals.adjustmentNet)}</span></div>` : ''}
       ${gross !== 0n ? `<div class="total-line"><span>جمع ناخالص (بدون اعمال ضرایب)</span><span class="num">${money(gross)}</span></div>` : ''}
-      ${project.contract.workshopEnabled && totals.workshopTotal !== 0n ? `<div class="total-line"><span>تجهیز و برچیدن کارگاه${project.contract.workshopMode === 'percent' ? ' (۴٪ جمع کل)' : ''}</span><span class="num">${money(totals.workshopTotal)}</span></div>` : ''}
+      ${project.contract.workshopEnabled && totals.workshopTotal !== 0n ? `<div class="total-line"><span>تجهیز و برچیدن کارگاه${project.contract.workshopMode === 'percent' ? ' (۴٪ جمع فصل‌ها با ضرایب)' : ''}</span><span class="num">${money(totals.workshopTotal)}</span></div>` : ''}
       <div class="total-line grand"><span>جمع کل (با اعمال همه ضرایب)</span><span class="num">${money(totals.grandTotal)}</span></div>
       <div class="alert note" style="margin-top:10px">در برگه مالی، ضریب منطقه‌ای و ضریب‌های فصل اعمال می‌شود و ردیف‌های پای کار با بهای کامل حساب می‌شوند. محاسبه مصالح پای کار ${payaKarOn() ? 'روشن است و در صورت‌وضعیت اعمال می‌شود.' : 'خاموش است.'}</div>
       <div style="margin-top:10px"><button class="primary" data-action="view" data-view="reports" data-report="financial">چاپ / خروجی PDF برگه مالی</button></div>
@@ -1353,7 +1360,7 @@ function reportHead(project: Core.Project, title: string): string {
   return `<div class="report-head">
     <h1>${esc(title)}</h1>
     <div class="meta">${esc(project.name)} · ${esc(sectionLabel(project.section))} · سال ${project.baseYear} · فهرست‌ها: ${esc(pkgs.map((p) => branchLabel(p.branch)).join('، ') || 'ابنیه ۱۴۰۴')}</div>
-    <div class="meta">نسخه اپ: ${esc(APP_VERSION)} · تاریخ گزارش: ${esc(jalaliToday())}</div>
+    <div class="meta">نسخه اپ: <span class="ver" dir="ltr" lang="en">${esc(APP_VERSION)}</span> · تاریخ گزارش: <span class="num">${esc(jalaliToday())}</span></div>
     ${project.contract.title ? `<div class="meta">پیمان: ${esc(project.contract.title)} · کارفرما: ${esc(project.contract.employer)} · پیمانکار: ${esc(project.contract.contractor)}</div>` : ''}
   </div>`;
 }
@@ -1452,7 +1459,7 @@ function buildReportHtml(project: Core.Project, kind: string): string {
         parts.push(`<div class="total-line"><span>جمع ناخالص (بدون اعمال ضرایب)</span><span class="num">${money(grossSum)}</span></div>`);
       }
       if (project.contract.workshopEnabled && totals.workshopTotal !== 0n) {
-        parts.push(`<div class="total-line"><span>تجهیز و برچیدن کارگاه${project.contract.workshopMode === 'percent' ? ' (۴٪ جمع کل)' : ''}</span><span class="num">${money(totals.workshopTotal)}</span></div>`);
+        parts.push(`<div class="total-line"><span>تجهیز و برچیدن کارگاه${project.contract.workshopMode === 'percent' ? ' (۴٪ جمع فصل‌ها با ضرایب)' : ''}</span><span class="num">${money(totals.workshopTotal)}</span></div>`);
       }
       parts.push(`<div class="total-line"><strong>جمع کل (با اعمال همه ضرایب)</strong><span class="num"><strong>${money(totals.grandTotal)}</strong></span></div>`);
       parts.push('<h3>ضرایب (هر ضریب جداگانه)</h3>');
@@ -1503,7 +1510,7 @@ function buildReportHtml(project: Core.Project, kind: string): string {
     parts.push(meterRowsTableHtml(project));
   }
   parts.push(`<div class="signatures"><div>مهر و امضای پیمانکار</div><div>مهر و امضای مشاور</div><div>مهر و امضای کارفرما</div></div>`);
-  parts.push(`<div class="meta" style="margin-top:10pt;font-size:9pt">تولیدشده با نسخه وب آزمایشی تکسا موبایل (${esc(APP_VERSION)}) — داده ۱۴۰۴ ابنیه، تأسیسات مکانیکی و تأسیسات برقی (منبع غیررسمی imetre.ir). این خروجی جایگزین نسخه iOS یا اسناد رسمی نیست.</div>`);
+  parts.push(`<div class="meta" style="margin-top:10pt;font-size:9pt">تولیدشده با نسخه وب آزمایشی تکسا موبایل (<span class="ver" dir="ltr" lang="en">${esc(APP_VERSION)}</span>) — داده ۱۴۰۴ ابنیه، تأسیسات مکانیکی و تأسیسات برقی (منبع غیررسمی imetre.ir). این خروجی جایگزین نسخه iOS یا اسناد رسمی نیست.</div>`);
   return parts.join('');
 }
 

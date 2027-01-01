@@ -91,7 +91,7 @@ export interface ContractInfo {
   startDate: string;
   endDate: string;
   subjectToAdjustment: boolean;
-  // تجهیز و برچیدن کارگاه: off by default. 'percent' = 4% of the grand total, 'fixed' = free amount.
+  // تجهیز و برچیدن کارگاه: off by default. 'percent' = 4% of the total before this row, 'fixed' = free amount.
   workshopEnabled: boolean;
   workshopMode: 'percent' | 'fixed';
   workshopAmount: string;
@@ -676,7 +676,7 @@ function preWorkshopTotals(project: Project): { total: bigint; equipment: bigint
   return { total, equipment, netAdjustment, base: total + equipment + netAdjustment };
 }
 
-/** تجهیز و برچیدن کارگاه: 4% of the full grand total, or a fixed amount. Off by default. */
+/** تجهیز و برچیدن کارگاه: 4% of the amount before this row (chapters with coefficients + equipment + adjustment), or a fixed amount. Off by default. */
 function workshopFor(project: Project, preGrand: bigint): bigint {
   const c = project.contract;
   if (!c || !c.workshopEnabled) return 0n;

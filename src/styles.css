@@ -115,6 +115,12 @@ a { color: var(--brand); }
 
 .muted { color: var(--muted); }
 .num { font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: embed; }
+/* Latin version token (like v21): kept LTR and isolated so it never mixes with Persian text. */
+.ver {
+  direction: ltr; unicode-bidi: isolate; display: inline-block;
+  font-family: -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 
 /* Buttons */
 button, .btn {
