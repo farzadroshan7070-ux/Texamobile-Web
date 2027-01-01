@@ -8,8 +8,9 @@ import {
   baseAmount, decText, validateProject, factorFor,
   newSubrow, subrowAmount, rowQuantity, rowFromItem, chapterKeyFor,
   Settings, setApplyPayaKar, grossTotal, workshopAmount, referencedCodes,
-  statementPercentAmount,
+  statementPercentAmount, totalFactor,
 } from '../src/core.ts';
+import * as Jalali from '../src/jalali.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const rows = JSON.parse(fs.readFileSync(path.join(here, '..', 'public/data/rows-1404.abnieh.json'), 'utf8'));
@@ -208,10 +209,35 @@ check('grand total includes fixed workshop', decText(bookletsTotals(p7).grandTot
 p7.section = 'statement';
 setApplyPayaKar(false);
 const p7st = { ...p7, section: 'statement' };
-check('statement total with workshop', decText(statementGrandTotal(p7st)), '270');
+check('statement total with workshop', decText(statementGrandTotal(p7st)), '352.5');
 const p7half = { ...p7st, statementPercent: '50' };
-check('statement total at 50 percent', decText(statementPercentAmount(p7half, statementGrandTotal(p7half))), '135');
+check('statement total at 50 percent', decText(statementPercentAmount(p7half, statementGrandTotal(p7half))), '176.25');
 check('statement workshop at 50 percent', decText(statementPercentAmount(p7half, workshopAmount(p7half))), '25');
+
+// Overhead factor is part of the product: region 1.16 × overhead 1.30 × list 1.50 = 2.262.
+const p8 = createProject('overhead');
+p8.coefficients.regionFactor = '1.16';
+p8.coefficients.overhead = '1.30';
+p8.coefficients.listFactor = '1.50';
+p8.rows = [
+  { id: 'o1', code: '080101', title: 'کار', unit: 'مترمکعب', chapter: '08', group: '01', rowKind: 'base', pricing: 'unit', unitPrice: '1000', appendix: false, quantity: '100', isPayaKar: false, noAdjustment: false },
+];
+check('total factor 1.16*1.30*1.50', decText(totalFactor(p8.coefficients)), '2.262');
+check('chapter total includes overhead', decText(chapterTotals(p8)[0].final), '226200');
+check('gross total without coefficients unchanged', decText(grossTotal(p8)), '100000');
+p8.contract.workshopEnabled = true;
+p8.contract.workshopMode = 'percent';
+check('workshop 4 percent of coeff grand', decText(workshopAmount(p8)), '9048');
+check('grand total with overhead and workshop', decText(bookletsTotals(p8).grandTotal), '235248');
+const p8st = { ...p8, section: 'statement' };
+setApplyPayaKar(false);
+check('statement 100 percent equals estimate grand total', decText(statementGrandTotal(p8st)), decText(bookletsTotals(p8).grandTotal));
+
+// Jalali date conversion (print date bug: 1406/10/11 -> 1405/10/11).
+check('jalali roundtrip 1405/10/11', Jalali.format(Jalali.d2j(Jalali.j2d(1405, 10, 11))), '1405/10/11');
+check('jalali 1405/10/11 valid', Jalali.isValid('1405/10/11'), 'true');
+check('jalali 1404/12/29 valid', Jalali.isValid('1404/12/29'), 'true');
+check('jalali 1405/13/01 invalid', Jalali.isValid('1405/13/01'), 'false');
 
 // Related plus/minus codes parsed from titles.
 check('referenced codes from title', referencedCodes('کسربها به ردیف های۰۱۰۵۰۲، ۰۱۰۵۰۳ و۰۱۰۵۰۵').join('|'), '010502|010503|010505');

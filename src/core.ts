@@ -311,9 +311,20 @@ export function factorFor(
   if (c.chapterFactors[chapter] !== undefined && c.chapterFactors[chapter] !== '') value = dec(c.chapterFactors[chapter]);
   if (c.itemTypeFactors[pricing] !== undefined && c.itemTypeFactors[pricing] !== '') value = dec(c.itemTypeFactors[pricing]);
   const region = dec(c.regionFactor || '1');
+  // The overhead factor is part of the chapter factor product (region × overhead × list/chapter/type).
+  const overhead = dec(c.overhead || '1');
   // Empty rounding step uses the default 3 decimal places.
   const digits = Number(c.roundingStep === '' || c.roundingStep == null ? '3' : c.roundingStep);
-  return roundTo(mul(value, region), Number.isFinite(digits) ? digits : 3);
+  return roundTo(mul(mul(value, region), overhead), Number.isFinite(digits) ? digits : 3);
+}
+
+/** Product of the general coefficients: list/proposed × region × overhead. */
+export function totalFactor(c: Coefficients): bigint {
+  const list = dec(c.listFactor || '1');
+  const region = dec(c.regionFactor || '1');
+  const overhead = dec(c.overhead || '1');
+  const digits = Number(c.roundingStep === '' || c.roundingStep == null ? '3' : c.roundingStep);
+  return roundTo(mul(mul(list, region), overhead), Number.isFinite(digits) ? digits : 3);
 }
 
 /** Decimal text → scaled BigInt; empty or invalid text → 0 (used for dimension cells). */
@@ -382,11 +393,15 @@ export function adjustedAmount(project: Project, row: Row): bigint {
   return mul(baseAmount(row), rowAdjustmentFactor(project, row));
 }
 
-/** Statement amount: payaKar rows get payaKarFactor (ADR-0017) after adjustment (ADR-0018). */
+/** Statement amount: adjustment (ADR-0018), chapter factor, then payaKarFactor (ADR-0017). */
 export function statementAmount(project: Project, row: Row): bigint {
   const adjusted = adjustedAmount(project, row);
-  if (!Settings.applyPayaKar || !AppendixMatching.isPayaKar(row)) return adjusted;
-  return mul(adjusted, dec(project.coefficients.payaKarFactor || '0.70'));
+  const isPaya = Settings.applyPayaKar && AppendixMatching.isPayaKar(row);
+  const chapter = AppendixMatching.chapterFor(row, project.appendixChapterOverrides);
+  const factor = factorFor(project.coefficients, chapter, row.pricing);
+  const withFactor = row.pricing === 'unit' || isPaya ? mul(adjusted, factor) : adjusted;
+  if (!isPaya) return withFactor;
+  return mul(withFactor, dec(project.coefficients.payaKarFactor || '0.70'));
 }
 
 // ---------------------------------------------------------------------------
@@ -562,6 +577,7 @@ export interface ChapterTotal {
   star: bigint;
   factorial: bigint;
   payaKar: bigint;
+  payaKarFull: bigint;
   withCoefficients: bigint;
   final: bigint;
   isManual: boolean;
@@ -607,19 +623,22 @@ export function chapterTotals(project: Project): ChapterTotal[] {
     const rows = appliesPayaKar ? all.filter((r) => !AppendixMatching.isPayaKar(r)) : all;
     const payaKarRows = appliesPayaKar ? all.filter((r) => AppendixMatching.isPayaKar(r)) : [];
 
-    const normal = sum(rows.filter((r) => r.pricing === 'unit' && r.rowKind === 'base').map(baseAmount));
-    const plus = sum(rows.filter((r) => r.rowKind === 'plus').map(baseAmount));
-    const minus = sum(rows.filter((r) => r.rowKind === 'minus').map(baseAmount));
-    const star = sum(rows.filter((r) => r.pricing === 'star').map(baseAmount));
-    const factorial = sum(rows.filter((r) => r.pricing === 'factorial').map(baseAmount));
+    // Adjustment (ADR-0018) is applied row by row only in the statement section.
+    const rowBase = (r: Row) => (project.section === 'statement' ? adjustedAmount(project, r) : baseAmount(r));
+    const normal = sum(rows.filter((r) => r.pricing === 'unit' && r.rowKind === 'base').map(rowBase));
+    const plus = sum(rows.filter((r) => r.rowKind === 'plus').map(rowBase));
+    const minus = sum(rows.filter((r) => r.rowKind === 'minus').map(rowBase));
+    const star = sum(rows.filter((r) => r.pricing === 'star').map(rowBase));
+    const factorial = sum(rows.filter((r) => r.pricing === 'factorial').map(rowBase));
 
     const factor = factorFor(project.coefficients, chapter, 'unit');
-    const payaKar = sum(
+    const payaKarFull = sum(
       payaKarRows.map((row) => {
         const pkFactor = factorFor(project.coefficients, chapter, row.pricing);
-        return mul(mul(baseAmount(row), pkFactor), dec(project.coefficients.payaKarFactor || '0.70'));
+        return mul(rowBase(row), pkFactor);
       })
     );
+    const payaKar = mul(payaKarFull, dec(project.coefficients.payaKarFactor || '0.70'));
     const withCoefficients = mul(normal + plus + minus, factor) + payaKar + star + factorial;
     const manualRaw = project.manualChapterAmounts[chapter];
     const isManual = manualRaw !== undefined && manualRaw !== '';
@@ -632,6 +651,7 @@ export function chapterTotals(project: Project): ChapterTotal[] {
       star,
       factorial,
       payaKar,
+      payaKarFull,
       withCoefficients,
       final,
       isManual,
@@ -712,9 +732,10 @@ export function adjustmentNet(project: Project): bigint {
   return net;
 }
 
-/** Sum of rows' statement amounts (StatementVersion.total(payaKarFactor:) with ADR-0018 adjustment). */
+/** Statement row total at 100%: chapter totals (coefficients + adjustment + payaKar) + equipment. */
 export function statementTotal(project: Project): bigint {
-  return sum(project.rows.map((r) => statementAmount(project, r)));
+  const totals = bookletsTotals(project);
+  return totals.chaptersTotal + totals.equipmentTotal;
 }
 
 /** Statement total before adjustment is applied (the base that adjustment lines split, BR-22). */
@@ -727,14 +748,10 @@ export function statementWorkBase(project: Project): bigint {
   return statementTotal(base);
 }
 
-/** Statement grand total at 100%: adjusted chapter rows + equipment chapters + manual adjustment lines + workshop. */
+/** Statement grand total at 100%: chapter totals (all coefficients) + equipment + adjustment lines + workshop. */
 export function statementGrandTotal(project: Project): bigint {
   const st: Project = { ...project, section: 'statement' };
-  const totals = bookletsTotals(st);
-  const chaptersPart = sum(
-    project.rows.filter((r) => !EquipmentChapter.isEquipment(r.chapter)).map((r) => statementAmount(st, r))
-  );
-  return chaptersPart + totals.equipmentTotal + totals.adjustmentNet + workshopAmount(st);
+  return bookletsTotals(st).grandTotal;
 }
 
 /** Statement work percent (0..100), stored per project as text. */

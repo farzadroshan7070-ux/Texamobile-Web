@@ -7,7 +7,7 @@ const PKG_KEY = 'texamobile-web-pkgs-v2';
 const SETTINGS_KEY = 'texamobile-web-settings-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v17';
+const APP_VERSION = 'v18';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -645,7 +645,7 @@ function coefficientsView(project: Core.Project): string {
       <div class="grid cols-3">
         ${field('ضریب پیشنهادی / فهرست', `<input class="num" inputmode="decimal" data-project-field="coefficients.listFactor" value="${numVal(c.listFactor)}" placeholder="دستی وارد کن" />`)}
         ${field('ضریب منطقه‌ای (BR-02)', `<input class="num" inputmode="decimal" data-project-field="coefficients.regionFactor" value="${numVal(c.regionFactor)}" placeholder="دستی وارد کن" />`)}
-        ${field('ضریب بالاسری (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.overhead" value="${numVal(c.overhead)}" placeholder="دستی وارد کن" />`)}
+        ${field('ضریب بالاسری', `<input class="num" inputmode="decimal" data-project-field="coefficients.overhead" value="${numVal(c.overhead)}" placeholder="دستی وارد کن" />`)}
         ${field('ضریب منطقی (اطلاعی)', `<input class="num" inputmode="decimal" data-project-field="coefficients.logical" value="${numVal(c.logical)}" placeholder="دستی وارد کن" />`)}
         ${payaKarOn() ? field('ضریب پای کار (BR-03)', `<input class="num" inputmode="decimal" data-project-field="coefficients.payaKarFactor" value="${numVal(c.payaKarFactor)}" placeholder="پیش‌فرض 0.70" />`) : ''}
         ${field('ارقام اعشار گرد کردن (۰ تا ۱۲)', `<input class="num" data-no-format inputmode="numeric" data-project-field="coefficients.roundingStep" value="${esc(c.roundingStep)}" placeholder="پیش‌فرض 3" />`)}
@@ -1029,13 +1029,14 @@ function summaryView(project: Core.Project): string {
 // View: Financial sheet
 // ---------------------------------------------------------------------------
 
-/** One line per coefficient: name and value. Undefined coefficients are marked «تعریف‌نشده». */
+/** One line per defined coefficient: name and value. Undefined coefficients are not shown. */
 function coefficientsLinesHtml(project: Core.Project): string {
   const c = project.coefficients;
   const lines: [string, string][] = [];
   const defined = (value: string | undefined) => value !== undefined && value !== null && String(value).trim() !== '';
+  // Undefined coefficients are left out of reports.
   const add = (label: string, value: string | undefined) => {
-    lines.push([label, defined(value) ? formatNumberInput(String(value)) : 'تعریف‌نشده']);
+    if (defined(value)) lines.push([label, formatNumberInput(String(value))]);
   };
   add('ضریب منطقه (BR-02)', c.regionFactor);
   add('ضریب بالاسری', c.overhead);
@@ -1063,7 +1064,8 @@ function coefficientsLinesHtml(project: Core.Project): string {
   if (project.contract.workshopEnabled) {
     lines.push(['ضریب تجهیز و برچیدن کارگاه', project.contract.workshopMode === 'percent' ? '4% (0.04)' : 'مبلغ دلخواه']);
   }
-  if (lines.length === 0) return '<p class="muted" style="font-size:12px">همه ضرایب خالی است (پیش‌فرض ۱).</p>';
+  if (lines.length === 0) lines.push(['همه ضرایب خالی است (پیش‌فرض ۱)', '—']);
+  lines.push(['ضریب کل (حاصل‌ضرب همه ضرایب)', formatNumberInput(Core.decText(Core.totalFactor(c)))]);
   return lines
     .map(([label, value]) => `<div class="total-line"><span>${esc(label)}</span><span class="num">${esc(value)}</span></div>`)
     .join('');
@@ -1117,10 +1119,14 @@ function statementView(project: Core.Project): string {
   const pctText = Core.decText(Core.statementPercentValue(project));
   const scale = (value: bigint) => Core.statementPercentAmount(project, value);
   const total = scale(Core.statementGrandTotal(st));
-  const workTotal = scale(Core.sum(project.rows.map((r) => Core.adjustedAmount(st, r))));
-  const payaKarBase = Core.sum(project.rows.filter((r) => Core.AppendixMatching.isPayaKar(r)).map((r) => Core.adjustedAmount(st, r)));
+  const totalsSt = Core.bookletsTotals(st);
+  const stChapters = Core.chapterTotals(st);
+  const workTotal = scale(
+    Core.sum(stChapters.map((c) => (c.isManual ? c.final : c.normal + c.plus + c.minus + c.star + c.factorial + c.payaKarFull))) +
+      totalsSt.equipmentTotal
+  );
   const payaKarFactor = Core.dec(st.coefficients.payaKarFactor || '0.70');
-  const payaKarAmount = scale(Core.mul(payaKarBase, payaKarFactor));
+  const payaKarAmount = scale(Core.sum(stChapters.map((c) => c.payaKar)));
   const workshop = Core.workshopAmount(st);
   const versions = project.statementVersions ?? [];
   const versionRows = versions
@@ -1328,9 +1334,12 @@ function buildReportHtml(project: Core.Project, kind: string): string {
     if (kind === 'statement') {
       parts.push('<h2>خلاصه صورت‌وضعیت</h2>');
       parts.push(chaptersTable(stProject));
-      parts.push(`<div class="total-line"><span>جمع کارکرد (با تعدیل، قبل از کاهش پای کار، به نسبت ${esc(pctText)}٪)</span><span class="num">${money(scaleStatement(Core.sum(stProject.rows.map((r) => Core.adjustedAmount(stProject, r)))))}</span></div>`);
+      const stTotalsForReport = Core.bookletsTotals(stProject);
+      const stChaptersForReport = Core.chapterTotals(stProject);
+      const workForReport = Core.sum(stChaptersForReport.map((c) => (c.isManual ? c.final : c.normal + c.plus + c.minus + c.star + c.factorial + c.payaKarFull))) + stTotalsForReport.equipmentTotal;
+      parts.push(`<div class="total-line"><span>جمع کارکرد (با تعدیل، قبل از کاهش پای کار، به نسبت ${esc(pctText)}٪)</span><span class="num">${money(scaleStatement(workForReport))}</span></div>`);
       if (payaKarOn()) {
-        parts.push(`<div class="total-line"><span>مبلغ پای کار</span><span class="num">${money(scaleStatement(Core.sum(stProject.rows.map((r) => Core.statementAmount(stProject, r)))))}</span></div>`);
+        parts.push(`<div class="total-line"><span>مبلغ مصالح پای کار (پس از ضریب پای کار)</span><span class="num">${money(scaleStatement(Core.sum(stChaptersForReport.map((c) => c.payaKar))))}</span></div>`);
       } else {
         parts.push('<p>محاسبه مصالح پای کار خاموش است؛ صورت‌وضعیت برابر برآورد است.</p>');
       }

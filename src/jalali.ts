@@ -78,7 +78,7 @@ export function j2d(jy: number, jm: number, jd: number): number {
 export function d2j(jdn: number): JalaliParts {
   const g = d2g(jdn);
   const gy = g.gy;
-  const jy = gy - 621;
+  let jy = gy - 621;
   const r = jalCal(jy);
   const jdn1f = g2d(gy, 3, r.march);
   let k = jdn - jdn1f;
@@ -88,9 +88,10 @@ export function d2j(jdn: number): JalaliParts {
     }
     k -= 186;
   } else {
-    const prev = jalCal(jy - 1);
+    // Previous Jalali year (before Farvardin 1).
+    jy -= 1;
     k += 179;
-    if (prev.leap === 1) k += 1;
+    if (r.leap === 1) k += 1;
   }
   return { year: jy, month: 7 + div(k, 30), day: mod(k, 30) + 1 };
 }
