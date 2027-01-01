@@ -9,7 +9,7 @@ const PKG_KEY = 'texamobile-web-pkgs-v2';
 const SETTINGS_KEY = 'texamobile-web-settings-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v24';
+const APP_VERSION = 'v25';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -71,6 +71,13 @@ const VIEWS = [
 
 /** Changelog shown in settings. Newest version first. */
 const CHANGELOG: { version: string; changes: string[] }[] = [
+  {
+    version: 'v25',
+    changes: [
+      'اندازه ماشین حساب گوشی جمع شد تا با ۵ مورد تاریخچه در ۳۹۰×۸۴۴ بدون اسکرول جا شود',
+      'راهنمای کوتاه درصد زیر فیلد عبارت',
+    ],
+  },
   {
     version: 'v24',
     changes: [
@@ -2047,7 +2054,7 @@ function calcSimpleHtml(): string {
       <label for="calc-expr">عبارت</label>
       <input id="calc-expr" data-calc="expr" class="calc-expr" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr" placeholder="مثلاً 12.5×(3+4)" value="${esc(calcExpr)}" />
     </div>
-    <div class="calc-hint">درصد بعد از + و − از عدد قبل حساب می‌شود: 50+10%=55. درصد بعد از × و ÷ تقسیم بر ۱۰۰ است: 200×10%=20. پرانتز باز خودش بسته می‌شود.</div>
+    <div class="calc-hint">درصد: 50+10%=55 · 100−20%=80 · 200×10%=20 · پرانتز باز خودش بسته می‌شود.</div>
     <div class="calc-keys" dir="ltr">
       ${key('C', 'C', 'fn')}${key('back', '⌫', 'fn')}${key('(', '(')}${key(')', ')')}
       ${key('sq', 'x²', 'fn')}${key('cube', 'x³', 'fn')}${key('sqrt', '√', 'fn')}${key('cbrt', '∛', 'fn')}
