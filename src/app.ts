@@ -7,7 +7,7 @@ const PKG_KEY = 'texamobile-web-pkgs-v2';
 const SETTINGS_KEY = 'texamobile-web-settings-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v16';
+const APP_VERSION = 'v17';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -133,7 +133,9 @@ function formatNumberInput(text: string): string {
   if (s === '') return '';
   if (s === '.') return '0.';
   const [whole, frac] = s.split('.');
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  // Typing into a field that already shows 0 replaces the leading zero (0 + 1234 -> 1,234).
+  const clean = whole.replace(/^0+(?=\d)/, '');
+  const grouped = clean.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return (negative ? '-' : '') + grouped + (frac !== undefined ? '.' + frac : '');
 }
 
