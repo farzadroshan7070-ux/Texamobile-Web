@@ -7,7 +7,7 @@ const PKG_KEY = 'texamobile-web-pkgs-v2';
 const SETTINGS_KEY = 'texamobile-web-settings-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v18';
+const APP_VERSION = 'v19';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -1122,7 +1122,7 @@ function statementView(project: Core.Project): string {
   const totalsSt = Core.bookletsTotals(st);
   const stChapters = Core.chapterTotals(st);
   const workTotal = scale(
-    Core.sum(stChapters.map((c) => (c.isManual ? c.final : c.normal + c.plus + c.minus + c.star + c.factorial + c.payaKarFull))) +
+    Core.sum(stChapters.map((c) => (c.isManual ? c.final : Core.mul(c.normal + c.plus + c.minus, Core.factorFor(st.coefficients, c.chapter, 'unit')) + c.payaKarFull + c.star + c.factorial))) +
       totalsSt.equipmentTotal
   );
   const payaKarFactor = Core.dec(st.coefficients.payaKarFactor || '0.70');
@@ -1336,7 +1336,7 @@ function buildReportHtml(project: Core.Project, kind: string): string {
       parts.push(chaptersTable(stProject));
       const stTotalsForReport = Core.bookletsTotals(stProject);
       const stChaptersForReport = Core.chapterTotals(stProject);
-      const workForReport = Core.sum(stChaptersForReport.map((c) => (c.isManual ? c.final : c.normal + c.plus + c.minus + c.star + c.factorial + c.payaKarFull))) + stTotalsForReport.equipmentTotal;
+      const workForReport = Core.sum(stChaptersForReport.map((c) => (c.isManual ? c.final : Core.mul(c.normal + c.plus + c.minus, Core.factorFor(stProject.coefficients, c.chapter, 'unit')) + c.payaKarFull + c.star + c.factorial))) + stTotalsForReport.equipmentTotal;
       parts.push(`<div class="total-line"><span>جمع کارکرد (با تعدیل، قبل از کاهش پای کار، به نسبت ${esc(pctText)}٪)</span><span class="num">${money(scaleStatement(workForReport))}</span></div>`);
       if (payaKarOn()) {
         parts.push(`<div class="total-line"><span>مبلغ مصالح پای کار (پس از ضریب پای کار)</span><span class="num">${money(scaleStatement(Core.sum(stChaptersForReport.map((c) => c.payaKar))))}</span></div>`);
