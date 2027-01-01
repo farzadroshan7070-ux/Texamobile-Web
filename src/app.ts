@@ -1,15 +1,15 @@
 import * as Core from './core.ts';
 import * as Jalali from './jalali.ts';
 import { evalCalc } from './calc.ts';
+import { loadCalcState, saveCalcState, clearCalcState } from './calcStorage.ts';
 
 const STORE_KEY = 'texamobile-web-v1';
 const ROWS_KEY = 'texamobile-web-rows-v2';
 const PKG_KEY = 'texamobile-web-pkgs-v2';
 const SETTINGS_KEY = 'texamobile-web-settings-v1';
-const CALC_KEY = 'texamobile-web-calc-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v23';
+const APP_VERSION = 'v24';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -72,6 +72,15 @@ const VIEWS = [
 /** Changelog shown in settings. Newest version first. */
 const CHANGELOG: { version: string; changes: string[] }[] = [
   {
+    version: 'v24',
+    changes: [
+      'تاریخچه ماشین حساب، حافظه و لیست جمع اندازه‌ها فقط در همان نشست می‌مانند و با بستن اپ پاک می‌شوند',
+      'داده‌های پروژه (ریز متره، صورت‌وضعیت، برگه مالی، تعدیل، پشتیبان و تنظیمات) در localStorage دست‌نخورده می‌مانند',
+      'دکمه‌های «پاک کردن تاریخچه» و «ریستارت» به ماشین حساب اضافه شد',
+      'ماشین حساب در گوشی (۳۹۰×۸۴۴) بدون اسکرول جا می‌شود',
+    ],
+  },
+  {
     version: 'v23',
     changes: [
       'رفتار درصد در ماشین حساب استاندارد شد: 50+10%=55 و 100−20%=80',
@@ -80,7 +89,7 @@ const CHANGELOG: { version: string; changes: string[] }[] = [
     ],
   },
   {
-    version: 'v23',
+    version: 'v22',
     changes: [
       'بخش «ماشین حساب» با دو تب: ماشین حساب ساده و جمع اندازه‌ها',
       'دکمه شناور ماشین حساب در صفحه‌های ریز متره و صورت‌وضعیت (پنجره کشویی)',
@@ -1764,35 +1773,55 @@ let calcSumError = '';
 const CALC_ICON =
   '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8"/><path d="M8 11h.01M12 11h.01M16 11h.01M8 15h.01M12 15h.01M16 15h.01M8 18h.01M12 18h.01M16 18h.01"/>';
 
+/** Calculator data is session-only (sessionStorage): it is gone when the tab or app closes. */
 function loadCalc(): void {
+  let state;
   try {
-    const raw = localStorage.getItem(CALC_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    const mem = Number(parsed?.memory);
-    calcMemory = Number.isFinite(mem) ? mem : 0;
-    if (Array.isArray(parsed?.history)) {
-      calcHistory = parsed.history
-        .filter((h: any) => h && typeof h.expr === 'string' && typeof h.result === 'string')
-        .slice(0, 5)
-        .map((h: any) => ({ expr: h.expr, result: h.result }));
-    }
-    if (Array.isArray(parsed?.values)) {
-      calcValues = parsed.values.filter((v: any) => typeof v === 'string' && v.trim() !== '').slice(0, 500);
-    }
+    state = loadCalcState(sessionStorage);
   } catch {
-    calcMemory = 0;
-    calcHistory = [];
-    calcValues = [];
+    state = { memory: 0, history: [], values: [] };
   }
+  calcMemory = state.memory;
+  calcHistory = state.history;
+  calcValues = state.values;
 }
 
 function saveCalc(): void {
   try {
-    localStorage.setItem(CALC_KEY, JSON.stringify({ memory: String(calcMemory), history: calcHistory, values: calcValues }));
+    saveCalcState(sessionStorage, { memory: calcMemory, history: calcHistory, values: calcValues });
   } catch {
-    /* ignore quota */
+    /* ignore quota or private-mode errors */
   }
+}
+
+/** Clear the calculation history only (keeps the expression, result, memory and sum list). */
+function calcClearHistory(): void {
+  if (calcHistory.length === 0) return;
+  if (!window.confirm('تاریخچه محاسبات پاک شود؟')) return;
+  calcHistory = [];
+  saveCalc();
+  refreshCalc();
+}
+
+/** Reset the whole calculator: expression, result, memory, history and the sum list. */
+function calcResetAll(): void {
+  if (!window.confirm('ماشین حساب کامل ریستارت شود؟ عبارت، نتیجه، حافظه، تاریخچه و لیست جمع اندازه‌ها پاک می‌شوند.')) return;
+  calcExpr = '';
+  calcResult = '';
+  calcResultRaw = null;
+  calcError = '';
+  calcJustEvaluated = false;
+  calcMemory = 0;
+  calcHistory = [];
+  calcValues = [];
+  calcSumInput = '';
+  calcSumError = '';
+  try {
+    clearCalcState(sessionStorage);
+  } catch {
+    /* ignore */
+  }
+  refreshCalc();
 }
 
 /** Display a number with thousands separators, 6 decimals and scientific notation for huge or tiny values. */
@@ -2034,11 +2063,15 @@ function calcSimpleHtml(): string {
     </div>
     <div class="calc-actions">
       <button type="button" class="primary" data-action="calc-copy-result">کپی نتیجه</button>
+      <button type="button" class="danger" data-action="calc-reset">ریستارت</button>
       <span class="calc-copied" data-copied-holder role="status" aria-live="polite"></span>
       <span class="calc-mem-text">${mem}</span>
     </div>
     <div class="calc-history">
-      <h3>تاریخچه (۵ محاسبه آخر)</h3>
+      <div class="calc-hist-head">
+        <h3>تاریخچه (۵ محاسبه آخر)</h3>
+        <button type="button" class="small danger" data-action="calc-clear-history" ${calcHistory.length === 0 ? 'disabled' : ''}>پاک کردن تاریخچه</button>
+      </div>
       ${
         calcHistory.length === 0
           ? '<p class="muted" style="font-size:12px">هنوز محاسبه‌ای انجام نشده.</p>'
@@ -2079,6 +2112,7 @@ function calcSumHtml(): string {
     <div class="calc-actions">
       <button type="button" class="primary" data-action="calc-copy-sum">کپی جمع</button>
       <button type="button" class="danger" data-action="calc-sum-clear" ${calcValues.length === 0 ? 'disabled' : ''}>پاک کردن لیست</button>
+      <button type="button" class="danger" data-action="calc-reset">ریستارت</button>
       <span class="calc-copied" data-copied-holder role="status" aria-live="polite"></span>
     </div>`;
 }
@@ -2146,7 +2180,8 @@ function syncCalcViewport(): void {
   backdrop.style.top = `${Math.max(0, top)}px`;
   backdrop.style.height = `${Math.max(0, height)}px`;
   backdrop.style.bottom = 'auto';
-  backdrop.style.setProperty('--sheet-max', `${Math.max(220, Math.round(height * 0.72))}px`);
+  // Nearly full height so the calculator fits on a phone (390×844) without scrolling.
+  backdrop.style.setProperty('--sheet-max', `${Math.max(220, Math.round(height - 8))}px`);
 }
 
 // ---------------------------------------------------------------------------
@@ -2794,6 +2829,14 @@ function handleClick(event: Event): void {
     refreshCalc();
     return;
   }
+  if (action === 'calc-clear-history') {
+    calcClearHistory();
+    return;
+  }
+  if (action === 'calc-reset') {
+    calcResetAll();
+    return;
+  }
   if (action === 'calc-copy-sum') {
     void copyCalcText(formatCalcNumber(calcSumTotal()));
     return;
@@ -3392,6 +3435,17 @@ async function boot(): Promise<void> {
   document.addEventListener('input', handleInput);
   document.addEventListener('keydown', handleKeydown);
   window.addEventListener('resize', syncCalcViewport);
+  // Session data for the calculator is cleared when the app or tab is closed (also on iOS force close).
+  window.addEventListener('pagehide', () => {
+    try {
+      clearCalcState(sessionStorage);
+      calcMemory = 0;
+      calcHistory = [];
+      calcValues = [];
+    } catch {
+      /* ignore */
+    }
+  });
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', syncCalcViewport);
     window.visualViewport.addEventListener('scroll', syncCalcViewport);
