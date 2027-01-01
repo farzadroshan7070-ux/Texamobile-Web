@@ -7,7 +7,7 @@ const PKG_KEY = 'texamobile-web-pkgs-v2';
 const SETTINGS_KEY = 'texamobile-web-settings-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v15';
+const APP_VERSION = 'v16';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -2383,9 +2383,13 @@ function handleChange(event: Event): void {
   }
 
   if (target.dataset.projectField) {
-    setProjectPath(project, target.dataset.projectField, target.value, checked);
+    const pf = target.dataset.projectField;
+    const isDate = target.hasAttribute('data-date');
+    const invalidDate = isDate && target.value.trim() !== '' && normalizeDateText(target.value) === null;
+    setProjectPath(project, pf, target.value, checked);
     touch(project);
-    render();
+    // Text and number fields are already saved live; re-rendering on blur would steal the next tap.
+    if (isCheckbox || target.tagName === 'SELECT' || invalidDate) render();
     return;
   }
   if (target.dataset.rowId && target.dataset.subrowId && target.dataset.subrowField) {
@@ -2410,15 +2414,19 @@ function handleChange(event: Event): void {
     row.quantityMode = 'dimensions';
     Core.syncRowQuantity(row);
     touch(project);
-    render();
+    syncRowDom(target as HTMLInputElement, row);
     return;
   }
   if (target.dataset.rowId && target.dataset.rowField) {
     const row = project.rows.find((r) => r.id === target.dataset.rowId);
     if (!row) return;
     const ok = updateRow(row, target.dataset.rowField, target.value, checked);
-    if (ok) touch(project);
-    render();
+    if (ok) {
+      touch(project);
+      syncRowDom(target as HTMLInputElement, row);
+    }
+    // Only checkbox toggles need a redraw; number fields are already live.
+    if (!ok || isCheckbox) render();
     return;
   }
   if (target.dataset.adjustmentField) {
@@ -2437,7 +2445,7 @@ function handleChange(event: Event): void {
       (project.adjustment as any)[field] = n;
     }
     touch(project);
-    render();
+    if (isCheckbox || target.tagName === 'SELECT') render();
     return;
   }
   if (target.dataset.periodIndex !== undefined && target.dataset.periodField) {
@@ -2467,7 +2475,6 @@ function handleChange(event: Event): void {
       (period as any)[field] = n;
     }
     touch(project);
-    render();
   }
 }
 

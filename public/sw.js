@@ -1,5 +1,5 @@
 // Service worker for TexaMobile web test app: precache the shell and data, offline-first.
-const VERSION = 'texamobile-web-v15';
+const VERSION = 'texamobile-web-v16';
 const PRECACHE = [
   './',
   './index.html',
