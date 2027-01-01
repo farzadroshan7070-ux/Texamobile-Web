@@ -5,9 +5,10 @@ const STORE_KEY = 'texamobile-web-v1';
 const ROWS_KEY = 'texamobile-web-rows-v2';
 const PKG_KEY = 'texamobile-web-pkgs-v2';
 const SETTINGS_KEY = 'texamobile-web-settings-v1';
+const CALC_KEY = 'texamobile-web-calc-v1';
 
 /** Shown in the header and settings so the user can confirm the loaded version. */
-const APP_VERSION = 'v21';
+const APP_VERSION = 'v22';
 
 const BRANCHES = [
   { id: 'abnieh', label: 'فهرست بهای ابنیه ۱۴۰۴' },
@@ -58,6 +59,7 @@ const VIEWS = [
   ['projects', 'پروژه‌ها'],
   ['contract', 'فرم پیمان'],
   ['rows', 'ریز متره'],
+  ['calc', 'ماشین حساب'],
   ['summary', 'خلاصه متره'],
   ['financial', 'برگه مالی'],
   ['statement', 'صورت‌وضعیت'],
@@ -68,6 +70,15 @@ const VIEWS = [
 
 /** Changelog shown in settings. Newest version first. */
 const CHANGELOG: { version: string; changes: string[] }[] = [
+  {
+    version: 'v22',
+    changes: [
+      'بخش «ماشین حساب» با دو تب: ماشین حساب ساده و جمع اندازه‌ها',
+      'دکمه شناور ماشین حساب در صفحه‌های ریز متره و صورت‌وضعیت (پنجره کشویی)',
+      'پنجره ماشین حساب با کیبورد گوشی هماهنگ می‌شود و فیلد ورودی بالای پنجره است',
+      'لیست جمع اندازه‌ها و تاریخچه در حافظه مرورگر ذخیره می‌شود',
+    ],
+  },
   {
     version: 'v21',
     changes: [
@@ -155,6 +166,7 @@ const TAB_ICONS: Record<string, string> = {
   projects: '<path d="M3 7h6l2 2h10v10H3z"/><path d="M3 7V5h6l2 2"/>',
   contract: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h6"/>',
   rows: '<path d="M3 16.5 16.5 3 21 7.5 7.5 21z"/><path d="M7 12.5l2 2M10 9.5l2 2M13 6.5l2 2"/>',
+  calc: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8"/><path d="M8 11h.01M12 11h.01M16 11h.01M8 15h.01M12 15h.01M16 15h.01M8 18h.01M12 18h.01M16 18h.01"/>',
   summary: '<path d="M17.5 5H7l6 7-6 7h10.5"/>',
   financial: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h4"/>',
   statement: '<path d="M6 3h12v18H6z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
@@ -1719,6 +1731,517 @@ function settingsView(): string {
 }
 
 // ---------------------------------------------------------------------------
+// Calculator (helper tool; estimate and statement totals still come from core.ts)
+// ---------------------------------------------------------------------------
+
+const CALC_TABS = [
+  ['simple', 'ماشین حساب ساده'],
+  ['sum', 'جمع اندازه‌ها'],
+] as const;
+
+let calcTab: 'simple' | 'sum' = 'simple';
+let calcSheetOpen = false;
+let calcExpr = '';
+let calcResult = '';
+let calcResultRaw: number | null = null;
+let calcError = '';
+let calcJustEvaluated = false;
+let calcMemory = 0;
+let calcHistory: { expr: string; result: string }[] = [];
+let calcValues: string[] = [];
+let calcSumInput = '';
+let calcSumError = '';
+
+const CALC_ICON =
+  '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8"/><path d="M8 11h.01M12 11h.01M16 11h.01M8 15h.01M12 15h.01M16 15h.01M8 18h.01M12 18h.01M16 18h.01"/>';
+
+function loadCalc(): void {
+  try {
+    const raw = localStorage.getItem(CALC_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    const mem = Number(parsed?.memory);
+    calcMemory = Number.isFinite(mem) ? mem : 0;
+    if (Array.isArray(parsed?.history)) {
+      calcHistory = parsed.history
+        .filter((h: any) => h && typeof h.expr === 'string' && typeof h.result === 'string')
+        .slice(0, 5)
+        .map((h: any) => ({ expr: h.expr, result: h.result }));
+    }
+    if (Array.isArray(parsed?.values)) {
+      calcValues = parsed.values.filter((v: any) => typeof v === 'string' && v.trim() !== '').slice(0, 500);
+    }
+  } catch {
+    calcMemory = 0;
+    calcHistory = [];
+    calcValues = [];
+  }
+}
+
+function saveCalc(): void {
+  try {
+    localStorage.setItem(CALC_KEY, JSON.stringify({ memory: String(calcMemory), history: calcHistory, values: calcValues }));
+  } catch {
+    /* ignore quota */
+  }
+}
+
+/** Display a number with thousands separators, 6 decimals and scientific notation for huge or tiny values. */
+function formatCalcNumber(n: number): string {
+  if (!Number.isFinite(n)) return '';
+  if (n === 0) return '0';
+  const abs = Math.abs(n);
+  if (abs >= 1e12 || abs < 1e-6) {
+    return n.toExponential(6).replace(/\.?0+e/, 'e');
+  }
+  const rounded = Number(n.toFixed(6));
+  if (Math.abs(rounded) >= 1e12) return rounded.toExponential(6).replace(/\.?0+e/, 'e');
+  return groupDigits(String(rounded));
+}
+
+/** Plain number text for putting back into the expression field. */
+function calcPlain(n: number): string {
+  if (!Number.isFinite(n)) return '';
+  if (Math.abs(n) >= 1e12 || (n !== 0 && Math.abs(n) < 1e-6)) {
+    return n.toExponential(6).replace(/\.?0+e/, 'e');
+  }
+  return String(Number(n.toFixed(6)));
+}
+
+function normalizeCalcExpr(raw: string): string {
+  return Jalali.normalizeDigits(String(raw ?? ''))
+    .replace(/٫/g, '.')
+    .replace(/[،,\s\u00a0]/g, '')
+    .replace(/[×*xX]/g, '*')
+    .replace(/[÷/]/g, '/')
+    .replace(/[−–—]/g, '-')
+    .replace(/²/g, '^2')
+    .replace(/³/g, '^3');
+}
+
+/** Small recursive-descent evaluator: + - × ÷, percent, x², x³, √, ∛, parentheses. Returns null when invalid. */
+function evalCalc(raw: string): number | null {
+  const s = normalizeCalcExpr(raw);
+  if (s === '') return null;
+  let i = 0;
+  const bad = (): never => {
+    throw new Error('calc');
+  };
+  function primary(): number {
+    const c = s[i];
+    if (c === '(') {
+      i += 1;
+      const v = expr();
+      if (s[i] === ')') i += 1;
+      return v;
+    }
+    const m = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i.exec(s.slice(i));
+    if (!m) return bad();
+    i += m[0].length;
+    return Number(m[0]);
+  }
+  function postfix(): number {
+    let v = primary();
+    while (s[i] === '%') {
+      i += 1;
+      v /= 100;
+    }
+    return v;
+  }
+  function power(): number {
+    const base = postfix();
+    if (s[i] === '^') {
+      i += 1;
+      return Math.pow(base, unary());
+    }
+    return base;
+  }
+  function unary(): number {
+    const c = s[i];
+    if (c === '-') {
+      i += 1;
+      return -unary();
+    }
+    if (c === '+') {
+      i += 1;
+      return unary();
+    }
+    if (c === '√') {
+      i += 1;
+      return Math.sqrt(unary());
+    }
+    if (c === '∛') {
+      i += 1;
+      return Math.cbrt(unary());
+    }
+    return power();
+  }
+  function term(): number {
+    let v = unary();
+    while (s[i] === '*' || s[i] === '/') {
+      const op = s[i];
+      i += 1;
+      const r = unary();
+      if (op === '*') v *= r;
+      else {
+        if (r === 0) return bad();
+        v /= r;
+      }
+    }
+    return v;
+  }
+  function expr(): number {
+    let v = term();
+    while (s[i] === '+' || s[i] === '-') {
+      const op = s[i];
+      i += 1;
+      const r = term();
+      v = op === '+' ? v + r : v - r;
+    }
+    return v;
+  }
+  try {
+    const value = expr();
+    if (i !== s.length) return null;
+    return Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const CALC_KEY_TOKENS: Record<string, string> = {
+  plus: '+',
+  minus: '-',
+  times: '×',
+  divide: '÷',
+  pct: '%',
+  sq: '^2',
+  cube: '^3',
+  sqrt: '√(',
+  cbrt: '∛(',
+};
+
+function calcEvaluate(): void {
+  if (calcExpr.trim() === '') {
+    calcError = 'یک عبارت وارد کن.';
+    refreshCalc();
+    return;
+  }
+  const value = evalCalc(calcExpr);
+  if (value === null) {
+    calcError = 'عبارت نامعتبر است.';
+    calcResult = '';
+    calcResultRaw = null;
+    refreshCalc();
+    return;
+  }
+  calcResultRaw = value;
+  calcResult = formatCalcNumber(value);
+  calcError = '';
+  calcHistory.unshift({ expr: calcExpr.trim(), result: calcResult });
+  calcHistory = calcHistory.slice(0, 5);
+  calcJustEvaluated = true;
+  saveCalc();
+  refreshCalc();
+}
+
+function calcPressKey(key: string): void {
+  calcError = '';
+  if (key === 'C') {
+    calcExpr = '';
+    calcResult = '';
+    calcResultRaw = null;
+    calcJustEvaluated = false;
+    refreshCalc();
+    return;
+  }
+  if (key === 'eq') {
+    calcEvaluate();
+    return;
+  }
+  if (key === 'back') {
+    calcExpr = calcExpr.slice(0, -1);
+    calcJustEvaluated = false;
+    refreshCalc();
+    return;
+  }
+  const token = CALC_KEY_TOKENS[key] ?? key;
+  const OPS = '+-×÷^';
+  const isOperator = ['+', '-', '×', '÷', '^2', '^3', '%'].includes(token);
+  if (calcJustEvaluated) {
+    calcExpr = isOperator && calcResultRaw !== null ? calcPlain(calcResultRaw) : '';
+    calcJustEvaluated = false;
+  }
+  const last = calcExpr.slice(-1);
+  if (token === '^2' || token === '^3') {
+    if (calcExpr === '' || OPS.includes(last) || last === '(') {
+      refreshCalc();
+      return;
+    }
+    calcExpr += token;
+  } else if (token === '%') {
+    if (calcExpr === '' || OPS.includes(last) || last === '(') {
+      refreshCalc();
+      return;
+    }
+    calcExpr += token;
+  } else if (token.length === 1 && OPS.includes(token) && calcExpr.length > 0) {
+    if (OPS.includes(last)) {
+      // A minus after × or ÷ is a negative sign, not a replaceable operator.
+      if (token === '-' && (last === '×' || last === '÷')) calcExpr += token;
+      else calcExpr = calcExpr.slice(0, -1) + token;
+    } else if (last === '(') {
+      if (token === '-') calcExpr += token;
+    } else {
+      calcExpr += token;
+    }
+  } else if (calcExpr === '' && ['+', '×', '÷', ')'].includes(token)) {
+    // Nothing to apply an operator to yet.
+  } else {
+    calcExpr += token;
+  }
+  refreshCalc();
+}
+
+function calcMemoryAction(kind: string): void {
+  calcError = '';
+  if (kind === 'clear') {
+    calcMemory = 0;
+    saveCalc();
+    refreshCalc();
+    return;
+  }
+  if (kind === 'recall') {
+    if (calcMemory === 0) return;
+    if (calcJustEvaluated) {
+      calcExpr = '';
+      calcJustEvaluated = false;
+    }
+    const last = calcExpr.slice(-1);
+    if (calcExpr !== '' && (/[0-9.)%]/.test(last) || calcExpr.endsWith('^2') || calcExpr.endsWith('^3'))) calcExpr += '×';
+    calcExpr += calcPlain(calcMemory);
+    refreshCalc();
+    return;
+  }
+  const value = evalCalc(calcExpr);
+  if (value === null) {
+    calcError = 'برای M+ یا M− اول یک عدد یا عبارت درست وارد کن.';
+    refreshCalc();
+    return;
+  }
+  calcMemory = kind === 'add' ? calcMemory + value : calcMemory - value;
+  saveCalc();
+  refreshCalc();
+}
+
+function calcAddSum(): void {
+  const raw = Jalali.normalizeDigits(calcSumInput)
+    .replace(/٫/g, '.')
+    .replace(/[،,\s\u00a0]/g, '')
+    .trim();
+  const n = Number(raw);
+  if (raw === '' || !Number.isFinite(n)) {
+    calcSumError = 'یک عدد درست وارد کن.';
+    refreshCalc();
+    return;
+  }
+  calcSumError = '';
+  calcValues.push(raw);
+  calcSumInput = '';
+  saveCalc();
+  refreshCalc();
+}
+
+function calcSumTotal(): number {
+  let total = 0;
+  for (const v of calcValues) {
+    const n = Number(v);
+    if (Number.isFinite(n)) total += n;
+  }
+  return total;
+}
+
+async function copyCalcText(text: string): Promise<void> {
+  let ok = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch {
+      ok = false;
+    }
+  }
+  const msg = ok ? 'کپی شد' : 'کپی نشد';
+  document.querySelectorAll('[data-copied-holder]').forEach((el) => {
+    el.textContent = msg;
+  });
+  window.setTimeout(() => {
+    document.querySelectorAll('[data-copied-holder]').forEach((el) => {
+      if (el.textContent === msg) el.textContent = '';
+    });
+  }, 1800);
+}
+
+function calcSimpleHtml(): string {
+  const resultHtml = calcError
+    ? `<div class="calc-result err" role="alert">${esc(calcError)}</div>`
+    : `<div class="calc-result" data-calc-result>${calcResult === '' ? '0' : esc(calcResult)}</div>`;
+  const key = (k: string, label: string, cls = '') =>
+    `<button type="button" class="${cls}" data-action="calc-key" data-key="${esc(k)}">${label}</button>`;
+  const mem = calcMemory === 0 ? 'حافظه خالی' : `حافظه: <span class="num">${esc(formatCalcNumber(calcMemory))}</span>`;
+  return `
+    ${resultHtml}
+    <div class="calc-expr-row">
+      <label for="calc-expr">عبارت</label>
+      <input id="calc-expr" data-calc="expr" class="calc-expr" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr" placeholder="مثلاً 12.5×(3+4)" value="${esc(calcExpr)}" />
+    </div>
+    <div class="calc-hint">درصد به‌معنی تقسیم بر ۱۰۰ است. پرانتز باز را می‌توانی ننویسی؛ خودش بسته می‌شود.</div>
+    <div class="calc-keys" dir="ltr">
+      ${key('C', 'C', 'fn')}${key('back', '⌫', 'fn')}${key('(', '(')}${key(')', ')')}
+      ${key('sq', 'x²', 'fn')}${key('cube', 'x³', 'fn')}${key('sqrt', '√', 'fn')}${key('cbrt', '∛', 'fn')}
+      <button type="button" class="fn" data-action="calc-mem" data-mem="add">M+</button>
+      <button type="button" class="fn" data-action="calc-mem" data-mem="sub">M−</button>
+      <button type="button" class="fn" data-action="calc-mem" data-mem="recall">MR</button>
+      <button type="button" class="fn" data-action="calc-mem" data-mem="clear">MC</button>
+      ${key('7', '7')}${key('8', '8')}${key('9', '9')}${key('divide', '÷', 'op')}
+      ${key('4', '4')}${key('5', '5')}${key('6', '6')}${key('times', '×', 'op')}
+      ${key('1', '1')}${key('2', '2')}${key('3', '3')}${key('minus', '−', 'op')}
+      ${key('pct', '%', 'op')}${key('0', '0')}${key('.', '.')}${key('plus', '+', 'op')}
+      ${key('eq', '=', 'eq')}
+    </div>
+    <div class="calc-actions">
+      <button type="button" class="primary" data-action="calc-copy-result">کپی نتیجه</button>
+      <span class="calc-copied" data-copied-holder role="status" aria-live="polite"></span>
+      <span class="calc-mem-text">${mem}</span>
+    </div>
+    <div class="calc-history">
+      <h3>تاریخچه (۵ محاسبه آخر)</h3>
+      ${
+        calcHistory.length === 0
+          ? '<p class="muted" style="font-size:12px">هنوز محاسبه‌ای انجام نشده.</p>'
+          : calcHistory
+              .map(
+                (h, i) =>
+                  `<button type="button" class="calc-hist-item" data-action="calc-use-history" data-index="${i}"><span class="expr" dir="ltr">${esc(h.expr)}</span><span class="num">${esc(h.result)}</span></button>`
+              )
+              .join('')
+      }
+    </div>`;
+}
+
+function calcSumHtml(): string {
+  const totalText = calcValues.length === 0 ? '0' : formatCalcNumber(calcSumTotal());
+  return `
+    <div class="calc-sum-add">
+      <div class="field" style="flex:1">
+        <label for="calc-sum-input">عدد</label>
+        <input id="calc-sum-input" data-calc="sum-input" type="text" inputmode="decimal" autocomplete="off" dir="ltr" placeholder="مثلاً 12.5" value="${esc(calcSumInput)}" />
+      </div>
+      <button type="button" class="primary" data-action="calc-sum-add">افزودن</button>
+    </div>
+    ${calcSumError ? `<div class="calc-sum-error" role="alert">${esc(calcSumError)}</div>` : ''}
+    <div class="calc-sum-total"><span>جمع تا الان</span><span class="num" data-calc-total>${esc(totalText)}</span></div>
+    <div class="calc-sum-list">
+      ${
+        calcValues.length === 0
+          ? '<p class="muted" style="font-size:12px">هنوز عددی اضافه نشده. عدد را بنویس و «افزودن» را بزن.</p>'
+          : calcValues
+              .map(
+                (v, i) =>
+                  `<div class="calc-sum-row"><span class="num">${esc(groupDigits(v))}</span><button type="button" class="small danger" data-action="calc-sum-remove" data-index="${i}" aria-label="حذف عدد">✕</button></div>`
+              )
+              .join('')
+      }
+    </div>
+    <div class="calc-actions">
+      <button type="button" class="primary" data-action="calc-copy-sum">کپی جمع</button>
+      <button type="button" class="danger" data-action="calc-sum-clear" ${calcValues.length === 0 ? 'disabled' : ''}>پاک کردن لیست</button>
+      <span class="calc-copied" data-copied-holder role="status" aria-live="polite"></span>
+    </div>`;
+}
+
+function calcPanelHtml(): string {
+  const tabs = `<div class="calc-tabs" role="tablist">${CALC_TABS.map(
+    ([key, label]) =>
+      `<button type="button" role="tab" aria-selected="${calcTab === key}" data-action="calc-tab" data-tab="${key}" class="${calcTab === key ? 'active' : ''}">${label}</button>`
+  ).join('')}</div>`;
+  return `${tabs}${calcTab === 'simple' ? calcSimpleHtml() : calcSumHtml()}`;
+}
+
+function calcView(): string {
+  return `
+    <div class="card">
+      <h2>${tabIcon('calc')} ماشین حساب</h2>
+      <p class="muted" style="font-size:12px">ماشین حساب یک ابزار کمکی است؛ محاسبات اصلی برآورد و صورت‌وضعیت از منطق core استفاده می‌کند.</p>
+      <div data-calc-panel>${calcPanelHtml()}</div>
+    </div>`;
+}
+
+function calcSheetHtml(): string {
+  return `
+    <div class="calc-backdrop" id="calc-sheet-backdrop" data-action="close-calc-sheet">
+      <div class="calc-sheet" role="dialog" aria-modal="true" aria-label="ماشین حساب">
+        <div class="sheet-head">
+          <strong>${tabIcon('calc')} ماشین حساب</strong>
+          <button type="button" class="sheet-close" data-action="close-calc-sheet" aria-label="بستن ماشین حساب">✕</button>
+        </div>
+        <div class="calc-sheet-body" data-calc-panel>${calcPanelHtml()}</div>
+      </div>
+    </div>`;
+}
+
+/** Redraw every calculator panel in place (view or bottom sheet) and keep the typed field focused. */
+function refreshCalc(): void {
+  const active = document.activeElement as HTMLElement | null;
+  const focusCalc = active?.getAttribute('data-calc') ?? '';
+  document.querySelectorAll('[data-calc-panel]').forEach((el) => {
+    el.innerHTML = calcPanelHtml();
+  });
+  if (focusCalc) {
+    const again = document.querySelector(`[data-calc="${focusCalc}"]`) as HTMLElement | null;
+    if (again) {
+      again.focus({ preventScroll: true });
+      if (again instanceof HTMLInputElement) {
+        try {
+          again.setSelectionRange(again.value.length, again.value.length);
+        } catch {
+          /* some input types have no selection */
+        }
+      }
+    }
+  }
+  if (calcSheetOpen) syncCalcViewport();
+}
+
+/** Keep the floating sheet inside the visible area so the phone keyboard never covers the input. */
+function syncCalcViewport(): void {
+  const backdrop = document.getElementById('calc-sheet-backdrop');
+  if (!backdrop) return;
+  const vv = window.visualViewport;
+  const height = vv ? vv.height : window.innerHeight;
+  const top = vv ? vv.offsetTop : 0;
+  backdrop.style.top = `${Math.max(0, top)}px`;
+  backdrop.style.height = `${Math.max(0, height)}px`;
+  backdrop.style.bottom = 'auto';
+  backdrop.style.setProperty('--sheet-max', `${Math.max(220, Math.round(height * 0.72))}px`);
+}
+
+// ---------------------------------------------------------------------------
 // Render
 // ---------------------------------------------------------------------------
 
@@ -1736,6 +2259,7 @@ function render(): void {
   if (activeView === 'home') body = homeView();
   else if (activeView === 'projects') body = projectsView();
   else if (activeView === 'settings') body = settingsView();
+  else if (activeView === 'calc') body = calcView();
   else if (!project) {
     body = `<div class="card"><h2>پروژه‌ای انتخاب نشده</h2><p class="muted">از بخش «پروژه‌ها» یک پروژه بساز یا پروژه نمونه ۱۴۰۴ را بارگذاری کن.</p><button class="primary" data-action="view" data-view="projects">رفتن به پروژه‌ها</button></div>`;
   } else if (activeView === 'rows') body = rowsView(project);
@@ -1787,8 +2311,15 @@ function render(): void {
         </main>
       </div>
       <nav class="bottomnav" aria-label="منوی بخش‌ها">${navButtons}</nav>
-    </div>`;
+    </div>
+    ${calcSheetOpen ? calcSheetHtml() : ''}
+    ${
+      activeView === 'rows' || activeView === 'statement'
+        ? `<button type="button" class="calc-fab" data-action="open-calc-sheet" aria-label="باز کردن ماشین حساب" title="ماشین حساب"><svg viewBox="0 0 24 24" aria-hidden="true">${CALC_ICON}</svg></button>`
+        : ''
+    }`;
   flash = null;
+  if (calcSheetOpen) syncCalcViewport();
   if (scrollY > 0) requestAnimationFrame(() => window.scrollTo(0, scrollY));
 }
 
@@ -2284,6 +2815,79 @@ function handleClick(event: Event): void {
     view = button.dataset.view ?? 'home';
     saveStore();
     render();
+    return;
+  }
+  if (action === 'open-calc-sheet') {
+    calcSheetOpen = true;
+    render();
+    return;
+  }
+  if (action === 'close-calc-sheet') {
+    // Only a direct tap on the dark backdrop or the X button closes the sheet.
+    if (button.id === 'calc-sheet-backdrop' && event.target !== button) return;
+    calcSheetOpen = false;
+    render();
+    return;
+  }
+  if (action === 'calc-tab') {
+    const tab = button.dataset.tab === 'sum' ? 'sum' : 'simple';
+    if (tab !== calcTab) {
+      calcTab = tab;
+      refreshCalc();
+    }
+    return;
+  }
+  if (action === 'calc-key') {
+    calcPressKey(button.dataset.key ?? '');
+    return;
+  }
+  if (action === 'calc-mem') {
+    calcMemoryAction(button.dataset.mem ?? '');
+    return;
+  }
+  if (action === 'calc-use-history') {
+    const item = calcHistory[Number(button.dataset.index)];
+    if (item) {
+      calcExpr = item.result.replace(/,/g, '').replace(/−/g, '-');
+      calcJustEvaluated = false;
+      calcError = '';
+      refreshCalc();
+    }
+    return;
+  }
+  if (action === 'calc-copy-result') {
+    const value = evalCalc(calcExpr);
+    const text = value !== null ? formatCalcNumber(value) : calcResult;
+    if (text === '') {
+      calcError = 'نتیجه‌ای برای کپی نیست.';
+      refreshCalc();
+      return;
+    }
+    void copyCalcText(text);
+    return;
+  }
+  if (action === 'calc-sum-add') {
+    calcAddSum();
+    return;
+  }
+  if (action === 'calc-sum-remove') {
+    const index = Number(button.dataset.index);
+    if (Number.isInteger(index) && index >= 0 && index < calcValues.length) {
+      calcValues.splice(index, 1);
+      saveCalc();
+      refreshCalc();
+    }
+    return;
+  }
+  if (action === 'calc-sum-clear') {
+    calcValues = [];
+    calcSumError = '';
+    saveCalc();
+    refreshCalc();
+    return;
+  }
+  if (action === 'calc-copy-sum') {
+    void copyCalcText(formatCalcNumber(calcSumTotal()));
     return;
   }
   if (action === 'run-health-check') {
@@ -2795,6 +3399,18 @@ function liveUpdate(target: HTMLInputElement): void {
 function handleInput(event: Event): void {
   const target = event.target as HTMLInputElement | null;
   if (!target) return;
+  const calcField = target.dataset.calc;
+  if (calcField === 'expr') {
+    calcExpr = target.value;
+    calcJustEvaluated = false;
+    calcError = '';
+    return;
+  }
+  if (calcField === 'sum-input') {
+    calcSumInput = target.value;
+    calcSumError = '';
+    return;
+  }
   if (target.id === 'item-search') {
     searchQuery = target.value;
     const box = document.getElementById('search-results');
@@ -2832,8 +3448,25 @@ function handleInput(event: Event): void {
 
 function handleKeydown(event: KeyboardEvent): void {
   const target = event.target as HTMLElement | null;
-  if (event.key === 'Enter' && target?.id === 'new-project-name') {
-    createNewProject();
+  if (event.key === 'Escape' && calcSheetOpen) {
+    calcSheetOpen = false;
+    render();
+    return;
+  }
+  if (event.key === 'Enter') {
+    if (target?.id === 'new-project-name') {
+      createNewProject();
+      return;
+    }
+    if (target?.dataset?.calc === 'expr') {
+      event.preventDefault();
+      calcEvaluate();
+      return;
+    }
+    if (target?.dataset?.calc === 'sum-input') {
+      event.preventDefault();
+      calcAddSum();
+    }
   }
 }
 
@@ -2844,11 +3477,17 @@ function handleKeydown(event: KeyboardEvent): void {
 async function boot(): Promise<void> {
   loadSettings();
   loadStore();
+  loadCalc();
   await loadData();
   document.addEventListener('click', handleClick);
   document.addEventListener('change', handleChange);
   document.addEventListener('input', handleInput);
   document.addEventListener('keydown', handleKeydown);
+  window.addEventListener('resize', syncCalcViewport);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncCalcViewport);
+    window.visualViewport.addEventListener('scroll', syncCalcViewport);
+  }
   render();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
